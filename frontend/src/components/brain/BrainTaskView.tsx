@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import { api, errorText } from "../../api/client";
 import type { AgentStatus, BrainTask, Difficulty, PlanStep, RunInfo, StepAssignment, StepType, Workspace } from "../../api/types";
 import { isUsable } from "../../hooks/useAgents";
-import { timeAgo } from "../../lib/events";
+import { runTitle, timeAgo } from "../../lib/events";
 import { agentColor, tint } from "../../lib/theme";
 import { StatusBadge } from "../StatusBadge";
 import { ModelPicker } from "../ModelSelect";
@@ -38,6 +38,7 @@ export function BrainTaskView({ taskId, workspace, agents, onChanged, onDeleted,
   const [error, setError] = useState<string | null>(null);
   const [runs, setRuns] = useState<RunInfo[]>([]);
   const [runsVersion, setRunsVersion] = useState(0);
+  const [openSteps, setOpenSteps] = useState<Record<string, boolean>>({});
 
   // Runs this task started. They stay here (not in Manual) unless moved.
   useEffect(() => {
@@ -118,7 +119,7 @@ export function BrainTaskView({ taskId, workspace, agents, onChanged, onDeleted,
     // The router's pick (e.g. a small model for a small task), or the user's own.
     // Tasks made before the router existed have no pick yet: ask for one.
     const pick = direct ?? task!.direct ?? (await api.brainDirect(task!.id)).direct;
-    if (!pick) throw new Error("No usable agent found. Install and sign in to Claude Code or Codex.");
+    if (!pick) throw new Error("No usable agent found. Install and sign in to Claude Code, Codex or Antigravity.");
     const run = await api.createRun({
       agent_id: pick.agent_id, repo_path: task!.repo_path, prompt: task!.request, test_command: task!.test_command,
       supervised: false, model: pick.model, effort: pick.effort,
@@ -128,83 +129,100 @@ export function BrainTaskView({ taskId, workspace, agents, onChanged, onDeleted,
     onOpenRun(run.id);
   }
 
+  const usableCount = agents.filter(isUsable).length;
+  const runBlocked = dirty || plan?.problems.length || steps.some((s) => !s.assignment);
+  const runHint = dirty
+    ? "Save your changes first."
+    : plan && plan.problems.length > 0
+      ? "Fix the problems above first."
+      : steps.some((s) => !s.assignment)
+        ? "Some steps have no agent yet. Click Pick agents again."
+        : task.approval === "each"
+          ? "It pauses before every step so you can check it."
+          : "Steps run on a copy of your repo. You review everything before keeping it.";
+
+  function openStep(id: string) {
+    setOpenSteps((o) => ({ ...o, [id]: true }));
+    requestAnimationFrame(() => document.getElementById(`step-${id}`)?.scrollIntoView({ behavior: "smooth", block: "center" }));
+  }
+
   return (
-    <div className="task-page space-y-6">
-      <div className="task-intro">
-        <h2 className="whitespace-pre-wrap">{task.request}</h2>
-        <p className="break-all font-mono text-xs">{task.repo_path}</p>
-      </div>
-
-      {/* settings for this task */}
-      <section className="flex flex-wrap items-center gap-4 text-sm">
-        <label className="flex items-center gap-2">
-          <span className="text-zinc-400">Cost vs quality</span>
-          <select
-            value={task.mode}
-            onChange={(e) => act("mode", () => api.editBrainTask(task.id, { mode: e.target.value as BrainTask["mode"] }))}
-            className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-sm"
-          >
-            {MODES.map((m) => (
-              <option key={m.id} value={m.id}>{m.label}</option>
-            ))}
-          </select>
-        </label>
-        <label className="flex items-center gap-2">
-          <span className="text-zinc-400">When it runs</span>
-          <select
-            value={task.approval}
-            onChange={(e) => act("approval", () => api.editBrainTask(task.id, { approval: e.target.value as "all" | "each" }))}
-            className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-sm"
-          >
-            <option value="all">Run all steps</option>
-            <option value="each">Approve each step</option>
-          </select>
-        </label>
-      </section>
-
-      {/* triage */}
-      <section className="rounded-lg border border-zinc-800 p-4 text-sm">
-        <p>
-          <span className="font-semibold">{task.triage.size === "small" ? "Small task" : "Bigger task"}</span>
-          <span className="text-zinc-400"> — decided {HOW[task.triage.how]}</span>
-        </p>
-        {task.triage.reasons.length > 0 && <p className="mt-1 text-xs text-zinc-500">{task.triage.reasons.join(" · ")}</p>}
-        <div className="mt-3 flex flex-wrap gap-2">
-          {task.state === "direct" ? (
-            <>
-              <div className="w-full">
-                <AssignmentRow
-                  assignment={direct}
-                  agents={agents}
-                  onChange={(a) => setDirect(a ?? task.direct)}
-                />
-              </div>
-              <button onClick={() => act("direct-run", runDirectly)} disabled={busy !== null} className="run-button">
-                {busy === "direct-run" ? "Starting..." : "Run it with one agent"}
-              </button>
-              <button onClick={() => act("plan", () => api.planBrainTask(task.id, {}))} disabled={busy !== null} className="workspace-button text-xs">
-                {busy === "plan" ? <span className="thinking">Planning...</span> : "Plan it instead"}
-              </button>
-            </>
-          ) : executing ? null : (
-            <button onClick={() => act("direct", () => api.brainDirect(task.id))} disabled={busy !== null} className="workspace-button text-xs">
+    <div className="bt-page">
+      <header className="bt-head">
+        <div className="bt-meta">
+          <span className="repo-pill" title={task.repo_path}>
+            <FolderIcon />
+            <span className="truncate">{task.repo_path}</span>
+          </span>
+          <span className="size-pill" data-size={task.triage.size}>
+            {task.triage.size === "small" ? "Small task" : "Bigger task"}
+            <span className="text-zinc-500"> · decided {HOW[task.triage.how]}</span>
+          </span>
+          {task.state !== "direct" && !executing && (
+            <button onClick={() => act("direct", () => api.brainDirect(task.id))} disabled={busy !== null} className="text-link">
               Just do it with one agent instead
             </button>
           )}
         </div>
-      </section>
+        <h2 className="bt-title">{task.request}</h2>
+        {task.triage.reasons.length > 0 && <p className="bt-reasons">{task.triage.reasons.join(". ")}</p>}
+
+        {!executing && (
+          <div className="bt-controls">
+            <Segmented
+              label="Cost vs quality"
+              value={task.mode}
+              options={MODES.map((m) => ({ id: m.id, label: m.label, title: m.text }))}
+              disabled={busy !== null}
+              onChange={(v) => act("mode", () => api.editBrainTask(task.id, { mode: v as BrainTask["mode"] }))}
+            />
+            <Segmented
+              label="When it runs"
+              value={task.approval}
+              options={[
+                { id: "all", label: "Run all steps", title: "Stops only if something fails that it can't fix" },
+                { id: "each", label: "Approve each step", title: "Pauses before every step so you can check or change it" },
+              ]}
+              disabled={busy !== null}
+              onChange={(v) => act("approval", () => api.editBrainTask(task.id, { approval: v as "all" | "each" }))}
+            />
+          </div>
+        )}
+      </header>
+
+      {/* a small task: one agent */}
+      {task.state === "direct" && (
+        <section className="exec-card" style={{ ["--accent" as string]: agentColor(direct?.agent_id) }}>
+          <div>
+            <h3 className="font-display text-xl font-bold tracking-tight">One agent can do this</h3>
+            <p className="mt-1 text-sm text-zinc-400">Small enough to skip planning. Change who does it if you like.</p>
+          </div>
+          <AssignmentRow assignment={direct} agents={agents} onChange={(a) => setDirect(a ?? task.direct)} />
+          <div className="flex flex-wrap items-center gap-2">
+            <button onClick={() => act("direct-run", runDirectly)} disabled={busy !== null} className="run-button">
+              {busy === "direct-run" ? "Starting..." : "Run it with one agent"}
+            </button>
+            <button onClick={() => act("plan", () => api.planBrainTask(task.id, {}))} disabled={busy !== null} className="workspace-button">
+              {busy === "plan" ? <span className="thinking">Planning...</span> : "Plan it instead"}
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* clarifying questions */}
       {task.state === "asking" && (
-        <section className="space-y-3 rounded-lg border border-sky-800 bg-sky-500/5 p-4">
-          <h3 className="text-sm font-semibold">A couple of questions first</h3>
+        <section className="exec-card">
+          <div>
+            <h3 className="font-display text-xl font-bold tracking-tight">A couple of questions first</h3>
+            <p className="mt-1 text-sm text-zinc-400">Answers make a better plan. You can also skip them.</p>
+          </div>
           {task.questions.map((q, i) => (
-            <label key={i} className="flex flex-col gap-1 text-sm">
+            <label key={i} className="field">
               <span>{q}</span>
               <input
                 value={answers[i] ?? ""}
                 onChange={(e) => setAnswers((a) => a.map((v, j) => (j === i ? e.target.value : v)))}
-                className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm"
+                className="field-input"
               />
             </label>
           ))}
@@ -216,14 +234,14 @@ export function BrainTaskView({ taskId, workspace, agents, onChanged, onDeleted,
             >
               {busy === "plan" ? "Planning..." : "Plan with these answers"}
             </button>
-            <button onClick={() => act("plan", () => api.planBrainTask(task.id, { skip_questions: true }))} disabled={busy !== null} className="workspace-button text-xs">
+            <button onClick={() => act("plan", () => api.planBrainTask(task.id, { skip_questions: true }))} disabled={busy !== null} className="workspace-button">
               Skip, just plan it
             </button>
           </div>
         </section>
       )}
 
-      {/* the plan */}
+      {/* the plan, running or done */}
       {task.state === "planned" && plan && executing && (
         <ExecutionPanel
           task={task}
@@ -236,53 +254,61 @@ export function BrainTaskView({ taskId, workspace, agents, onChanged, onDeleted,
         />
       )}
 
+      {/* the plan, before it runs: editable */}
       {task.state === "planned" && plan && !executing && (
-        <section className="space-y-4">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h3 className="text-base font-semibold">The plan</h3>
-            {plan.made_by && <span className="text-xs text-zinc-500">Written by {plan.made_by}</span>}
+        <section className="space-y-5">
+          <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
+            <h3 className="bt-section-title">The plan</h3>
+            <span className="text-xs text-zinc-500">
+              {steps.length} step{steps.length === 1 ? "" : "s"}
+              {plan.made_by && <> · written by {plan.made_by}</>}
+            </span>
           </div>
 
-          {plan.problems.length > 0 && (
-            <ul className="list-disc space-y-0.5 rounded-md bg-red-500/10 py-2 pl-7 pr-3 text-sm text-red-300">
-              {plan.problems.map((p, i) => <li key={i}>{p}</li>)}
-            </ul>
-          )}
-          {plan.single && (
-            <p className="rounded-md bg-amber-500/10 px-3 py-2 text-sm text-amber-300">
-              This plan has only one real step, so running it with one agent is cheaper.
-            </p>
-          )}
-          {plan.routing_notes.length > 0 && (
-            <ul className="list-disc space-y-0.5 rounded-md bg-amber-500/10 py-2 pl-7 pr-3 text-sm text-amber-300">
-              {plan.routing_notes.map((n, i) => <li key={i}>{n}</li>)}
-            </ul>
-          )}
-          {plan.notes.length > 0 && (
-            <ul className="list-disc space-y-0.5 pl-5 text-xs text-zinc-500">
-              {plan.notes.map((n, i) => <li key={i}>{n}</li>)}
-            </ul>
-          )}
+          {plan.problems.length > 0 && <Notice tone="bad" items={plan.problems} />}
+          {plan.single && <Notice tone="warn" items={["This plan has only one real step, so running it with one agent is cheaper."]} />}
+          {plan.routing_notes.length > 0 && <Notice tone="warn" items={plan.routing_notes} />}
+          {plan.notes.length > 0 && <Notice tone="info" items={plan.notes} />}
 
-          {/* the order: steps in one column run at the same time; work flows left to right */}
-          {!dirty && plan.waves.length > 0 && (
-            <div className="plan-flow rise" aria-label="The order the steps run in">
+          {/* the route map: columns run left to right, cards in one column run at the same time */}
+          {plan.waves.length > 0 && (
+            <div className="route-map rise" aria-label="The order the steps run in" data-stale={dirty}>
               {plan.waves.map((wave, i) => (
-                <div key={i} className="flex">
-                  {i > 0 && <span className="plan-link" aria-hidden="true" />}
-                  <div className="plan-wave">
-                    <span className="plan-wave-label">{wave.length > 1 ? "At the same time" : i === 0 ? "First" : "Then"}</span>
+                <div key={i} className="route-col-wrap">
+                  {i > 0 && <span className="route-link" aria-hidden="true" />}
+                  <div className="route-col">
+                    <span className="route-col-label">
+                      {wave.length > 1 ? `${wave.length} at the same time` : i === 0 ? "First" : i === plan.waves.length - 1 ? "Last" : "Then"}
+                    </span>
                     {wave.map((id) => {
                       const st = steps.find((x) => x.id === id);
+                      if (!st) return null;
+                      const a = st.assignment;
                       return (
-                        <div key={id} className="plan-node" style={tint(agentColor(st?.assignment?.agent_id))}>
-                          <span className="block font-semibold text-zinc-100">{titleOf(id)}</span>
-                          {st?.assignment && (
-                            <span className="mt-0.5 block text-xs text-zinc-500">
-                              {st.assignment.agent_name}, {st.assignment.model_label}
+                        <button
+                          key={id}
+                          type="button"
+                          className="route-node"
+                          style={tint(agentColor(a?.agent_id))}
+                          onClick={() => openStep(id)}
+                          title="Edit this step"
+                        >
+                          <span className="route-node-top">
+                            <span className="type-tag" data-type={st.type}>{st.type}</span>
+                            <span className="diff-dots" data-level={st.difficulty} aria-label={`${st.difficulty} step`}>
+                              <i /><i /><i />
                             </span>
+                          </span>
+                          <span className="route-node-title">{titleOf(id)}</span>
+                          {a ? (
+                            <span className="route-node-agent">
+                              <span className="agent-chip" style={{ ["--dot" as string]: agentColor(a.agent_id) }}>{a.agent_name}</span>
+                              <span className="truncate text-zinc-400">{a.model_label}{a.effort ? ` · ${a.effort}` : ""}</span>
+                            </span>
+                          ) : (
+                            <span className="route-node-agent text-zinc-500">No agent yet</span>
                           )}
-                        </div>
+                        </button>
                       );
                     })}
                   </div>
@@ -290,14 +316,17 @@ export function BrainTaskView({ taskId, workspace, agents, onChanged, onDeleted,
               ))}
             </div>
           )}
+          {dirty && <p className="-mt-2 text-xs text-zinc-500">The map updates when you save.</p>}
 
-          <div className="space-y-3">
+          <div className="step-list">
             {steps.map((s, i) => (
               <StepCard
                 key={s.id}
                 number={i + 1}
                 step={s}
                 agents={agents}
+                open={Boolean(openSteps[s.id])}
+                onToggle={() => setOpenSteps((o) => ({ ...o, [s.id]: !o[s.id] }))}
                 others={steps.filter((o) => o.id !== s.id && o.type !== "review")}
                 onChange={(patch) => change(s.id, patch)}
                 onRemove={s.type === "review" ? undefined : () => removeStep(s.id)}
@@ -306,72 +335,70 @@ export function BrainTaskView({ taskId, workspace, agents, onChanged, onDeleted,
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button onClick={addStep} className="workspace-button text-xs">+ Add a step</button>
-            <button
-              onClick={() => act("save", () => api.editBrainTask(task.id, { steps }))}
-              disabled={!dirty || busy !== null}
-              className="workspace-button text-xs"
-            >
-              {busy === "save" ? "Checking..." : "Save changes"}
-            </button>
-            {dirty && (
-              <button onClick={() => show(task)} className="px-1 text-xs text-zinc-500 hover:text-zinc-300">Undo changes</button>
-            )}
+            <button onClick={addStep} className="workspace-button">+ Add a step</button>
+            <span className="mx-1 h-5 w-px bg-zinc-800" aria-hidden="true" />
             <button
               onClick={() => act("reroute", () => api.editBrainTask(task.id, { reroute: true }))}
-              disabled={busy !== null || dirty}
-              className="workspace-button text-xs"
+              disabled={busy !== null || dirty || usableCount === 0}
+              className="workspace-button"
               title="Let AI-Hub pick the agent and model for every step again (drops your own picks)"
             >
               {busy === "reroute" ? "Picking..." : "Pick agents again"}
             </button>
-            <button onClick={() => act("plan", () => api.planBrainTask(task.id, {}))} disabled={busy !== null} className="workspace-button text-xs">
-              {busy === "plan" ? "Planning..." : "Write a new plan"}
+            <button onClick={() => act("plan", () => api.planBrainTask(task.id, {}))} disabled={busy !== null} className="workspace-button">
+              {busy === "plan" ? <span className="thinking">Planning...</span> : "Write a new plan"}
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 border-t border-zinc-800 pt-4">
-            <button
-              onClick={() => act("run", () => api.runBrainTask(task.id))}
-              disabled={busy !== null || dirty || plan.problems.length > 0 || steps.some((s) => !s.assignment)}
-              className="run-button"
-            >
-              {busy === "run" ? "Starting..." : task.execution?.state === "discarded" ? "Run the plan again" : "Run the plan"}
-            </button>
-            <span className="text-xs text-zinc-500">
-              {dirty
-                ? "Save your changes first."
-                : plan.problems.length > 0
-                  ? "Fix the problems above first."
-                  : task.approval === "each"
-                    ? "It will pause before every step so you can check it."
-                    : "Steps run on a copy of your repo. You review everything before keeping it."}
-            </span>
-          </div>
           {task.execution?.state === "discarded" && task.execution.message && (
             <p className="text-xs text-zinc-500">{task.execution.message}</p>
           )}
+
+          {/* always in reach: save or run */}
+          <div className="run-bar" data-dirty={dirty}>
+            <span className="min-w-0 flex-1 text-sm text-zinc-400">{runHint}</span>
+            {dirty && (
+              <>
+                <button onClick={() => show(task)} className="text-link">Undo changes</button>
+                <button
+                  onClick={() => act("save", () => api.editBrainTask(task.id, { steps }))}
+                  disabled={busy !== null}
+                  className="run-button"
+                >
+                  {busy === "save" ? "Checking..." : "Save changes"}
+                </button>
+              </>
+            )}
+            {!dirty && (
+              <button onClick={() => act("run", () => api.runBrainTask(task.id))} disabled={busy !== null || Boolean(runBlocked)} className="run-button">
+                {busy === "run" ? "Starting..." : task.execution?.state === "discarded" ? "Run the plan again" : "Run the plan"}
+              </button>
+            )}
+          </div>
         </section>
       )}
 
       {runs.length > 0 && (
-        <section className="space-y-2">
-          <h3 className="text-base font-semibold">Runs from this task</h3>
-          <p className="text-xs text-zinc-500">They stay in Brain. Move one to Manual to keep chatting with it there.</p>
-          <ul className="space-y-2">
+        <section className="space-y-3">
+          <div>
+            <h3 className="bt-section-title">Runs from this task</h3>
+            <p className="mt-1 text-xs text-zinc-500">They stay in Brain. Move one to Manual to keep chatting with it there.</p>
+          </div>
+          <ul className="run-rows">
             {runs.map((r) => (
-              <li key={r.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900/60 px-3.5 py-2.5">
-                <span className="h-2 w-2 rounded-full" style={{ background: agentColor(r.agent_id) }} />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm">{r.prompt.split("\n")[0]}</span>
-                  <span className="mt-0.5 flex items-center gap-2 text-xs text-zinc-500">
+              <li key={r.id} className="run-row" style={tint(agentColor(r.agent_id))}>
+                <button className="min-w-0 flex-1 text-left" onClick={() => onOpenRun(r.id)}>
+                  <span className="block truncate text-sm font-medium text-zinc-100">{runTitle(r)}</span>
+                  <span className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-zinc-500">
                     <StatusBadge state={r.state} />
-                    {r.model ?? "default model"}
+                    <span className="agent-chip" style={{ ["--dot" as string]: agentColor(r.agent_id) }}>
+                      {agents.find((a) => a.id === r.agent_id)?.name ?? r.agent_id}
+                    </span>
+                    <span>{r.model ?? "default model"}</span>
                     <span>{timeAgo(r.created_at)}</span>
                     {r.origin === "manual" && <span className="text-emerald-300">also in Manual</span>}
                   </span>
-                </span>
-                <button onClick={() => onOpenRun(r.id)} className="workspace-button text-xs">Open</button>
+                </button>
                 {r.origin === "brain" && (
                   <button
                     onClick={() => act("move", async () => {
@@ -380,31 +407,80 @@ export function BrainTaskView({ taskId, workspace, agents, onChanged, onDeleted,
                       onChanged();
                     })}
                     disabled={busy !== null}
-                    className="workspace-button text-xs"
+                    className="text-link shrink-0"
                     title="Show this run in Manual too, to keep chatting with it there"
                   >
                     Move to Manual
                   </button>
                 )}
+                <button onClick={() => onOpenRun(r.id)} className="workspace-button shrink-0">Open</button>
               </li>
             ))}
           </ul>
         </section>
       )}
 
-      <section className="flex justify-end border-t border-zinc-800 pt-4">
+      <footer className="flex justify-end border-t border-zinc-800/70 pt-4">
         <button
           onClick={() => act("delete", async () => {
             await api.deleteBrainTask(task.id);
             onDeleted();
           })}
           disabled={busy !== null}
-          className="workspace-button text-xs"
+          className="text-link danger"
         >
-          Delete task
+          Delete this task
         </button>
-      </section>
-      {error && <p role="alert" className="whitespace-pre-wrap text-sm text-red-300">{error}</p>}
+      </footer>
+      {error && <p role="alert" className="notice" data-tone="bad">{error}</p>}
+    </div>
+  );
+}
+
+function FolderIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+      <path d="M1.8 4.2c0-.7.5-1.2 1.2-1.2h3l1.4 1.5h5.6c.7 0 1.2.5 1.2 1.2v6.1c0 .7-.5 1.2-1.2 1.2H3c-.7 0-1.2-.5-1.2-1.2z" />
+    </svg>
+  );
+}
+
+function Notice({ tone, items }: { tone: "bad" | "warn" | "info"; items: string[] }) {
+  return (
+    <div className="notice" data-tone={tone}>
+      {items.length === 1 ? <p>{items[0]}</p> : (
+        <ul className="list-disc space-y-0.5 pl-4">{items.map((n, i) => <li key={i}>{n}</li>)}</ul>
+      )}
+    </div>
+  );
+}
+
+/** A row of choices that look like one control (replaces a <select>). */
+function Segmented({ label, value, options, disabled, onChange }: {
+  label: string;
+  value: string;
+  options: { id: string; label: string; title?: string }[];
+  disabled?: boolean;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className="seg-group" role="radiogroup" aria-label={label}>
+      <span className="seg-label">{label}</span>
+      <span className="seg">
+        {options.map((o) => (
+          <button
+            key={o.id}
+            type="button"
+            role="radio"
+            aria-checked={value === o.id}
+            title={o.title}
+            disabled={disabled}
+            onClick={() => value !== o.id && onChange(o.id)}
+          >
+            {o.label}
+          </button>
+        ))}
+      </span>
     </div>
   );
 }
@@ -413,72 +489,114 @@ interface StepProps {
   number: number;
   step: PlanStep;
   agents: AgentStatus[];
+  open: boolean;
+  onToggle: () => void;
   others: PlanStep[];
   onChange: (patch: Partial<PlanStep>) => void;
   onRemove?: () => void;
 }
 
-function StepCard({ number, step: s, agents, others, onChange, onRemove }: StepProps) {
+// One step: a single line until you open it to edit.
+function StepCard({ number, step: s, agents, open, onToggle, others, onChange, onRemove }: StepProps) {
   const review = s.type === "review";
-  const input = "rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-sm";
+  const a = s.assignment;
   return (
-    <div className={`space-y-2.5 rounded-lg border p-3.5 ${review ? "border-zinc-800 bg-zinc-900/40" : "border-zinc-800"}`}>
-      <div className="flex items-center gap-2">
-        <span className="text-xs text-zinc-500">{number}.</span>
-        <input value={s.title} onChange={(e) => onChange({ title: e.target.value })} className={`${input} min-w-0 flex-1 font-semibold`} />
-        {!review && (
-          <>
-            <select value={s.type} onChange={(e) => onChange({ type: e.target.value as StepType })} className={input}>
-              {TYPES.filter((t) => t !== "review").map((t) => <option key={t}>{t}</option>)}
-            </select>
-            <select value={s.difficulty} onChange={(e) => onChange({ difficulty: e.target.value as Difficulty })} className={input}>
-              {DIFFICULTIES.map((d) => <option key={d}>{d}</option>)}
-            </select>
-          </>
-        )}
-        {onRemove && (
-          <button onClick={onRemove} className="px-1 text-xs text-zinc-500 hover:text-red-300" title="Remove this step">✕</button>
-        )}
-      </div>
-      {review && <p className="text-xs text-zinc-500">Always last, by a different agent from the one that wrote the code.</p>}
-      <AssignmentRow assignment={s.assignment} agents={agents} onChange={(assignment) => onChange({ assignment })} />
-      <label className="flex flex-col gap-1 text-xs text-zinc-400">
-        What to do
-        <textarea value={s.brief} onChange={(e) => onChange({ brief: e.target.value })} rows={2} className={input} />
-      </label>
-      <label className="flex flex-col gap-1 text-xs text-zinc-400">
-        Done when
-        <input value={s.done_when} onChange={(e) => onChange({ done_when: e.target.value })} className={input} />
-      </label>
-      {!review && (
-        <>
-          <label className="flex flex-col gap-1 text-xs text-zinc-400">
-            Files it changes (comma-separated)
-            <input
-              value={s.files.join(", ")}
-              onChange={(e) => onChange({ files: e.target.value.split(",").map((f) => f.trim()).filter(Boolean) })}
-              className={`${input} font-mono`}
-            />
-          </label>
-          {others.length > 0 && (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400">
-              Waits for:
-              {others.map((o) => (
-                <label key={o.id} className="flex items-center gap-1">
-                  <input
-                    type="checkbox"
-                    checked={s.depends_on.includes(o.id)}
-                    onChange={(e) =>
-                      onChange({ depends_on: e.target.checked ? [...s.depends_on, o.id] : s.depends_on.filter((d) => d !== o.id) })
-                    }
-                    className="accent-sky-500"
-                  />
-                  {o.title || o.id}
+    <div id={`step-${s.id}`} className="step-card" data-open={open} style={tint(agentColor(a?.agent_id))}>
+      <button type="button" className="step-card-head" onClick={onToggle} aria-expanded={open}>
+        <span className="step-num">{number}</span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-semibold text-zinc-100">{s.title || "Untitled step"}</span>
+          <span className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-zinc-500">
+            <span className="type-tag" data-type={s.type}>{s.type}</span>
+            {!review && <span>{s.difficulty}</span>}
+            {a ? (
+              <>
+                <span className="agent-chip" style={{ ["--dot" as string]: agentColor(a.agent_id) }}>{a.agent_name}</span>
+                <span className="truncate">{a.model_label}{a.effort ? ` · ${a.effort} effort` : ""}</span>
+              </>
+            ) : (
+              <span>No agent yet</span>
+            )}
+          </span>
+        </span>
+        <span className="chev" aria-hidden="true" />
+      </button>
+
+      {open && (
+        <div className="step-card-body rise">
+          <div className="step-grid">
+            <label className="field sm:col-span-2">
+              <span>Title</span>
+              <input value={s.title} onChange={(e) => onChange({ title: e.target.value })} className="field-input font-semibold" />
+            </label>
+            {!review && (
+              <>
+                <label className="field">
+                  <span>Kind of step</span>
+                  <select value={s.type} onChange={(e) => onChange({ type: e.target.value as StepType })} className="field-input">
+                    {TYPES.filter((t) => t !== "review").map((t) => <option key={t}>{t}</option>)}
+                  </select>
                 </label>
-              ))}
+                <label className="field">
+                  <span>Difficulty</span>
+                  <select value={s.difficulty} onChange={(e) => onChange({ difficulty: e.target.value as Difficulty })} className="field-input">
+                    {DIFFICULTIES.map((d) => <option key={d}>{d}</option>)}
+                  </select>
+                </label>
+              </>
+            )}
+          </div>
+          {review && <p className="text-xs text-zinc-500">Always last, by a different agent from the one that wrote the code.</p>}
+
+          <AssignmentRow assignment={a} agents={agents} onChange={(assignment) => onChange({ assignment })} />
+
+          <label className="field">
+            <span>What the agent is told</span>
+            <textarea value={s.brief} onChange={(e) => onChange({ brief: e.target.value })} rows={3} className="field-input" />
+          </label>
+          <label className="field">
+            <span>Done when</span>
+            <input value={s.done_when} onChange={(e) => onChange({ done_when: e.target.value })} className="field-input" />
+          </label>
+          {!review && (
+            <>
+              <label className="field">
+                <span>Files it changes <span className="text-zinc-600">(comma-separated)</span></span>
+                <input
+                  value={s.files.join(", ")}
+                  onChange={(e) => onChange({ files: e.target.value.split(",").map((f) => f.trim()).filter(Boolean) })}
+                  className="field-input font-mono text-[13px]"
+                />
+              </label>
+              {others.length > 0 && (
+                <div className="field">
+                  <span>Waits for</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {others.map((o) => {
+                      const on = s.depends_on.includes(o.id);
+                      return (
+                        <button
+                          key={o.id}
+                          type="button"
+                          className="toggle-chip"
+                          aria-pressed={on}
+                          onClick={() => onChange({ depends_on: on ? s.depends_on.filter((d) => d !== o.id) : [...s.depends_on, o.id] })}
+                        >
+                          {o.title || o.id}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+          {onRemove && (
+            <div className="flex justify-end">
+              <button type="button" onClick={onRemove} className="text-link danger">Remove this step</button>
             </div>
           )}
-        </>
+        </div>
       )}
     </div>
   );
@@ -510,26 +628,28 @@ function AssignmentRow({ assignment: a, agents, onChange }: {
   }
 
   return (
-    <div className="rounded-md bg-zinc-900/60 px-2.5 py-2 text-xs">
+    <div className="assign-box">
       <div className="flex flex-wrap items-center justify-between gap-2">
         {a ? (
-          <span>
-            <span className="font-semibold text-zinc-200">{a.agent_name}</span>
-            <span className="text-zinc-300"> · {a.model_label}</span>
-            {a.effort && <span className="text-zinc-400"> · {a.effort} effort</span>}
-            <span className="block text-zinc-500">{a.manual ? "Your choice" : a.reason}</span>
+          <span className="min-w-0">
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="agent-chip" style={{ ["--dot" as string]: agentColor(a.agent_id) }}>{a.agent_name}</span>
+              <span className="text-zinc-300">{a.model_label}</span>
+              {a.effort && <span className="text-zinc-500">{a.effort} effort</span>}
+            </span>
+            <span className="mt-0.5 block text-zinc-500">{a.manual ? "Your choice" : a.reason}</span>
           </span>
         ) : (
           <span className="text-zinc-500">AI-Hub picks the agent when you save.</span>
         )}
         <span className="flex gap-2">
           {usable.length > 0 && (
-            <button type="button" onClick={() => setEditing((e) => !e)} className="text-sky-300 hover:text-sky-200">
+            <button type="button" onClick={() => setEditing((e) => !e)} className="text-link">
               {editing ? "Done" : "Change"}
             </button>
           )}
           {a?.manual && (
-            <button type="button" onClick={() => { onChange(null); setEditing(false); }} className="text-zinc-400 hover:text-zinc-200">
+            <button type="button" onClick={() => { onChange(null); setEditing(false); }} className="text-link muted">
               Let AI-Hub pick
             </button>
           )}
@@ -540,7 +660,7 @@ function AssignmentRow({ assignment: a, agents, onChange }: {
           <select
             value={agent.id}
             onChange={(e) => pick(e.target.value, "", "")}
-            className="rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-sm"
+            className="field-input"
           >
             {usable.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
           </select>

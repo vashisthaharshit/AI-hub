@@ -207,20 +207,15 @@ export default function App() {
               onOpenRun={(runId) => setBrainPage({ kind: "run", taskId: brainPage.id, runId })}
             />
           ) : brainPage.kind === "run" ? (
-            <div>
-              <div className="mx-auto max-w-[56rem] px-[clamp(1rem,4vw,2.75rem)] pt-5">
-                <button className="ghost-button" onClick={() => setBrainPage({ kind: "task", id: brainPage.taskId })}>
-                  <span aria-hidden="true">‹</span> Back to the Brain task
-                </button>
-              </div>
-              <RunView
-                key={brainPage.runId}
-                runId={brainPage.runId}
-                agents={agents.agents}
-                onChanged={refreshRuns}
-                onDeleted={() => setBrainPage({ kind: "task", id: brainPage.taskId })}
-              />
-            </div>
+            <RunView
+              key={brainPage.runId}
+              runId={brainPage.runId}
+              agents={agents.agents}
+              onChanged={refreshRuns}
+              onDeleted={() => setBrainPage({ kind: "task", id: brainPage.taskId })}
+              onBack={() => setBrainPage({ kind: "task", id: brainPage.taskId })}
+              backLabel="Back to the Brain task"
+            />
           ) : (
             <BrainNewTask
               key={workspace.id}

@@ -3,6 +3,8 @@
 
 import { useState } from "react";
 import { api, errorText } from "../api/client";
+import { agentColor } from "../lib/theme";
+import { Rich } from "./brain/ExecutionPanel";
 import {
   formatCost, formatDuration, formatTokens, summarizeToolInput,
   type ApprovalItem, type Item, type ToolItem, type UserItem,
@@ -13,16 +15,26 @@ interface Props {
   runId: string;
   active: boolean; // is the run working right now? (approvals can only be answered then)
   agentNames: Record<string, string>; // agent id -> display name
+  agentId?: string | null;             // the run's agent (colors its messages)
+  isStep?: boolean;                    // a Brain step: the first message is the Brain's brief
 }
 
-export function ActivityItem({ item, runId, active, agentNames }: Props) {
+export function ActivityItem({ item, runId, active, agentNames, agentId = null, isStep = false }: Props) {
   switch (item.type) {
     case "user":
-      return <UserMessage item={item} agentNames={agentNames} />;
+      return <UserMessage item={item} agentNames={agentNames} isStep={isStep} />;
     case "session":
-      return <p className="text-xs text-zinc-500">Agent started{item.model ? ` · ${item.model}` : ""}</p>;
+      return (
+        <p className="feed-divider">
+          <span>{agentNames[agentId ?? ""] ?? "Agent"} started{item.model ? ` · ${item.model}` : ""}</span>
+        </p>
+      );
     case "text":
-      return <div className="whitespace-pre-wrap text-sm leading-relaxed text-zinc-100">{item.text}</div>;
+      return (
+        <div className="agent-msg" style={{ ["--dot" as string]: agentColor(agentId) }}>
+          <Rich text={item.text} />
+        </div>
+      );
     case "tool":
       return <ToolCard tool={item} />;
     case "approval":
@@ -42,8 +54,12 @@ export function ActivityItem({ item, runId, active, agentNames }: Props) {
   }
 }
 
-function UserMessage({ item, agentNames }: { item: UserItem; agentNames: Record<string, string> }) {
+const LONG_MESSAGE = 700; // characters: longer messages (a Brain brief) start folded
+
+function UserMessage({ item, agentNames, isStep }: { item: UserItem; agentNames: Record<string, string>; isStep: boolean }) {
   const [showHandoff, setShowHandoff] = useState(false);
+  const long = item.text.length > LONG_MESSAGE || item.text.split("\n").length > 14;
+  const [expanded, setExpanded] = useState(false);
   const name = (id: string | null) => (id ? agentNames[id] ?? id : "");
   const label = [
     item.switchedFrom ? `Switched to ${name(item.agentId)}` : item.followUp && "Follow-up",
@@ -63,10 +79,25 @@ function UserMessage({ item, agentNames }: { item: UserItem; agentNames: Record<
           <span className="h-px flex-1 bg-zinc-800" />
         </div>
       )}
-      <div className="ml-auto max-w-[85%] rounded-lg bg-sky-600/20 px-3 py-2 text-sm whitespace-pre-wrap">
-        {label && <p className="mb-0.5 text-[11px] text-sky-300">{label}</p>}
-        {item.text}
-      </div>
+      {long ? (
+        <div className="brief-card" data-open={expanded}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm font-semibold text-zinc-100">
+              {isStep && !item.followUp ? "What the Brain told the agent" : item.followUp ? "Follow-up" : "The task"}
+            </p>
+            {label && <span className="text-[11px] text-zinc-500">{label}</span>}
+          </div>
+          <div className="brief-text"><Rich text={item.text} /></div>
+          <button className="text-link" onClick={() => setExpanded((x) => !x)}>
+            {expanded ? "Show less" : "Show all of it"}
+          </button>
+        </div>
+      ) : (
+        <div className="user-msg">
+          {label && <p className="mb-0.5 text-[11px] text-sky-300">{label}</p>}
+          {item.text}
+        </div>
+      )}
       {item.handoff && (
         <div className="ml-auto max-w-[85%] text-xs text-zinc-500">
           {item.handoffNote && <p className={item.handoffKind === "llm" ? "" : "text-amber-300/80"}>{item.handoffNote}</p>}
@@ -80,21 +111,37 @@ function UserMessage({ item, agentNames }: { item: UserItem; agentNames: Record<
   );
 }
 
+function toolKind(name: string): "command" | "edit" | "memory" | "read" | "search" | "other" {
+  const n = name.toLowerCase();
+  if (n.includes("memory")) return "memory";
+  if (n === "command" || n === "bash" || n === "powershell" || n.includes("run_command")) return "command";
+  if (n.includes("edit") || n.includes("write") || n.includes("replace")) return "edit";
+  if (n.includes("read") || n.includes("view") || n.includes("list")) return "read";
+  if (n.includes("search") || n.includes("grep") || n.includes("glob") || n.includes("find")) return "search";
+  return "other";
+}
+
+const TOOL_GLYPH: Record<ReturnType<typeof toolKind>, string> = {
+  command: "›_", edit: "✎", memory: "◆", read: "▤", search: "⌕", other: "•",
+};
+
 function ToolCard({ tool }: { tool: ToolItem }) {
   const [open, setOpen] = useState(false);
   const summary = summarizeToolInput(tool.input);
   const running = !tool.result;
+  const kind = toolKind(tool.name);
   return (
-    <div className="rounded-md border border-zinc-800 bg-zinc-900/60">
-      <button onClick={() => setOpen(!open)} className="flex w-full items-center gap-2 px-3 py-2 text-left">
-        <span className={`text-xs ${tool.result?.isError ? "text-red-400" : "text-zinc-500"}`}>{open ? "▾" : "▸"}</span>
-        <span className="text-xs font-semibold text-sky-300">{tool.name}</span>
+    <div className="tool-card" data-kind={kind} data-error={tool.result?.isError ?? false} data-open={open}>
+      <button onClick={() => setOpen(!open)} className="tool-card-head" aria-expanded={open}>
+        <span className="tool-glyph" aria-hidden="true">{TOOL_GLYPH[kind]}</span>
+        <span className="tool-name">{tool.name}</span>
         <span className="min-w-0 flex-1 truncate font-mono text-xs text-zinc-400">{summary}</span>
-        {running && <span className="text-[11px] text-zinc-500">running...</span>}
-        {tool.result?.isError && <span className="text-[11px] text-red-400">failed</span>}
+        {running && <span className="step-icon spin tool-spin" aria-label="running" />}
+        {tool.result?.isError && <span className="text-[11px] font-semibold text-red-400">failed</span>}
+        <span className="chev" aria-hidden="true" />
       </button>
       {open && (
-        <div className="space-y-2 border-t border-zinc-800 px-3 py-2">
+        <div className="space-y-2 border-t border-zinc-800 px-3 pb-3 pt-1">
           <Pre label="Input" text={JSON.stringify(tool.input, null, 2)} />
           {tool.result && <Pre label="Output" text={tool.result.output || "(empty)"} />}
         </div>
@@ -185,14 +232,14 @@ function ResultCard({ item }: { item: Extract<Item, { type: "result" }> }) {
   ];
   return (
     <div
-      className={`rounded-md border px-3 py-3 ${
+      className={`rounded-xl border px-4 py-3.5 ${
         r.success ? "border-emerald-500/30 bg-emerald-500/5" : "border-red-500/30 bg-red-500/5"
       }`}
     >
       <p className={`text-sm font-semibold ${r.success ? "text-emerald-300" : "text-red-300"}`}>
         {r.success ? "Finished" : "Did not finish"}
       </p>
-      {r.summary && <p className="mt-1 whitespace-pre-wrap text-sm text-zinc-300">{r.summary}</p>}
+      {r.summary && <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-zinc-300"><Rich text={r.summary} /></p>}
       <Stats stats={stats} />
     </div>
   );
@@ -208,7 +255,7 @@ function ChecksCard({ item }: { item: Extract<Item, { type: "checks" }> }) {
         ? { text: "Tests passed", className: "text-emerald-300" }
         : { text: `Tests failed (exit ${m.test_exit_code})`, className: "text-red-300" };
   return (
-    <div className="rounded-md border border-zinc-800 bg-zinc-900/60 px-3 py-2.5">
+    <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
         <span className="font-semibold text-zinc-400">Checks</span>
         <span>
@@ -260,7 +307,7 @@ function Pre({ label, text }: { label?: string; text: string }) {
   return (
     <div className="mt-2">
       {label && <p className="mb-1 text-[11px] font-semibold text-zinc-500">{label}</p>}
-      <pre className="max-h-72 overflow-auto rounded bg-zinc-950 p-2 font-mono text-xs text-zinc-300">{text}</pre>
+      <pre className="max-h-72 overflow-auto rounded-lg bg-zinc-950 p-2.5 font-mono text-xs leading-relaxed text-zinc-300">{text}</pre>
     </div>
   );
 }

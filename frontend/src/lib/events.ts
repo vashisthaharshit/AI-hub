@@ -196,3 +196,11 @@ export function timeAgo(iso: string, now: Date = new Date()): string {
   if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
   return `${Math.floor(seconds / 86400)}d ago`;
 }
+
+/** A step run's prompt is a long brief; its title is the "Your step:" line. */
+export function runTitle(r: { prompt: string; kind?: string; label?: string | null }): string {
+  if (r.label) return r.label;
+  const step = /^Your step:\s*(.+)$/m.exec(r.prompt);
+  if (step) return step[1].trim();
+  return r.prompt.split("\n")[0];
+}

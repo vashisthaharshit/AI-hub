@@ -12,7 +12,8 @@ import { api, errorText } from "../api/client";
 import type { AgentStatus, RunInfo } from "../api/types";
 import { isUsable } from "../hooks/useAgents";
 import { useRunStream } from "../hooks/useRunStream";
-import { groupEvents, pendingApprovals } from "../lib/events";
+import { groupEvents, pendingApprovals, runTitle } from "../lib/events";
+import { agentColor } from "../lib/theme";
 import { ActivityItem } from "./ActivityItem";
 import { ModelPicker } from "./ModelSelect";
 import { StatusBadge } from "./StatusBadge";
@@ -27,9 +28,11 @@ interface Props {
   agents: AgentStatus[];
   onChanged: () => void; // tell the sidebar to refresh
   onDeleted: () => void;
+  onBack?: () => void;   // shown above the title, e.g. "Back to the Brain task"
+  backLabel?: string;
 }
 
-export function RunView({ runId, agents, onChanged, onDeleted }: Props) {
+export function RunView({ runId, agents, onChanged, onDeleted, onBack, backLabel }: Props) {
   const [run, setRun] = useState<RunInfo | null>(null);
   const [tab, setTab] = useState<Tab>("activity");
   const [error, setError] = useState<string | null>(null);
@@ -92,82 +95,97 @@ export function RunView({ runId, agents, onChanged, onDeleted }: Props) {
     }
   }
 
+  const modelLabel = run?.model ? agent?.models.find((m) => m.id === run.model)?.label ?? run.model : agent?.default_label ?? "Default model";
+  const title = run ? runTitle(run) : "Loading...";
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <header className="border-b border-zinc-800 px-6 py-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0">
-            <h2 className="line-clamp-2 text-lg font-semibold break-words">{run?.prompt ?? "Loading..."}</h2>
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-500">
-              <StatusBadge state={state} />
-              {run && <span>{agentNames[run.agent_id] ?? run.agent_id}</span>}
-              {run && <span>model: {run.model ?? "default"}</span>}
-              {run?.effort && <span>effort: {run.effort}</span>}
-              {run?.supervised && <span className="text-amber-300">supervised</span>}
-              {run?.branch && <span className="font-mono">{run.branch}</span>}
-              {waitingForMe && <span className="font-medium text-amber-300">needs your approval</span>}
-              {status === "connecting" && isRunning && <span>connecting...</span>}
+    <div className="run-page" style={{ ["--agent" as string]: agentColor(run?.agent_id) }}>
+      <header className="run-head">
+        <div className="run-head-inner">
+          {onBack && (
+            <button className="back-link" onClick={onBack}>
+              <span aria-hidden="true">‹</span> {backLabel ?? "Back"}
+            </button>
+          )}
+          <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+            <div className="min-w-0 flex-1">
+              <h2 className="run-title" title={run?.prompt}>{title}</h2>
+              <div className="run-meta">
+                <StatusBadge state={state} />
+                {run && (
+                  <span className="agent-chip" style={{ ["--dot" as string]: agentColor(run.agent_id) }}>
+                    {agentNames[run.agent_id] ?? run.agent_id}
+                  </span>
+                )}
+                {run && <span>{modelLabel}</span>}
+                {run?.effort && <span>{run.effort} effort</span>}
+                {run?.kind === "step" && <span className="badge" title="Keep or discard the whole task in Brain">Brain step</span>}
+                {run?.supervised && <span className="text-amber-300">supervised</span>}
+                {run?.branch && <code className="inline-code">{run.branch}</code>}
+                {waitingForMe && <span className="font-medium text-amber-300">needs your approval</span>}
+                {status === "connecting" && isRunning && <span>connecting...</span>}
+              </div>
+            </div>
+            <div className="flex shrink-0 flex-wrap gap-2">
+              {isRunning && (
+                <button onClick={() => act(() => api.cancel(runId))} className={BUTTON_DANGER}>
+                  Cancel
+                </button>
+              )}
+              {idle && run?.kind !== "step" && (
+                <KeepDiscard onKeep={() => act(() => api.keep(runId))} onDiscard={() => act(() => api.discard(runId))} />
+              )}
+              {run && !isRunning && (
+                <DeleteButton
+                  kept={run.outcome === "kept"}
+                  onDelete={async () => {
+                    setError(null);
+                    try {
+                      await api.deleteRun(runId);
+                      onDeleted();
+                    } catch (e) {
+                      setError(errorText(e));
+                    }
+                  }}
+                />
+              )}
             </div>
           </div>
-          <div className="flex shrink-0 gap-2">
-            {isRunning && (
-              <button onClick={() => act(() => api.cancel(runId))} className={BUTTON_DANGER}>
-                Cancel
+
+          {run?.outcome && <OutcomeBanner run={run} />}
+
+          <nav className="tabs" aria-label="Run views">
+            {(["activity", "changes"] as const).map((t) => (
+              <button key={t} onClick={() => setTab(t)} aria-current={tab === t ? "page" : undefined}>
+                {t === "activity" ? "Activity" : "Changes"}
+                {t === "changes" && toolResults > 0 && run?.metrics && run.metrics.files_changed > 0 && (
+                  <span className="tab-count">{run.metrics.files_changed}</span>
+                )}
               </button>
-            )}
-            {idle && run?.kind !== "step" && (
-              <KeepDiscard onKeep={() => act(() => api.keep(runId))} onDiscard={() => act(() => api.discard(runId))} />
-            )}
-            {run?.kind === "step" && (
-              <span className="self-center text-xs text-zinc-500" title="Keep or discard the whole task in Brain">
-                Step of a Brain task
-              </span>
-            )}
-            {run && !isRunning && (
-              <DeleteButton
-                kept={run.outcome === "kept"}
-                onDelete={async () => {
-                  setError(null);
-                  try {
-                    await api.deleteRun(runId);
-                    onDeleted();
-                  } catch (e) {
-                    setError(errorText(e));
-                  }
-                }}
-              />
-            )}
-          </div>
+            ))}
+          </nav>
         </div>
-
-        {run?.outcome && <OutcomeBanner run={run} />}
-
-        <nav className="mt-4 flex gap-4 text-sm">
-          {(["activity", "changes"] as const).map((t) => (
-            <button
-              key={t}
-              onClick={() => setTab(t)}
-              className={`-mb-4 border-b-2 pb-2 capitalize ${
-                tab === t ? "border-sky-500 text-zinc-100" : "border-transparent text-zinc-500 hover:text-zinc-300"
-              }`}
-            >
-              {t}
-            </button>
-          ))}
-        </nav>
       </header>
 
-      {error && <p className="mx-6 mt-3 rounded bg-red-500/10 px-3 py-2 text-sm text-red-300">{error}</p>}
+      {error && <p className="run-error">{error}</p>}
 
       {tab === "activity" ? (
         <>
-          <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
-            <div className="mx-auto max-w-3xl space-y-3">
-              {items.length === 0 && <p className="text-sm text-zinc-500">Waiting for the agent...</p>}
+          <div ref={scroller} className="run-scroll">
+            <div className="run-feed">
+              {items.length === 0 && <Working name={agentNames[run?.agent_id ?? ""] ?? "The agent"} text="is starting" />}
               {items.map((item) => (
-                <ActivityItem key={item.seq} item={item} runId={runId} active={isRunning} agentNames={agentNames} />
+                <ActivityItem
+                  key={item.seq}
+                  item={item}
+                  runId={runId}
+                  active={isRunning}
+                  agentNames={agentNames}
+                  agentId={run?.agent_id ?? null}
+                  isStep={run?.kind === "step"}
+                />
               ))}
-              {isRunning && items.length > 0 && <p className="text-xs text-zinc-500">Working...</p>}
+              {isRunning && items.length > 0 && <Working name={agentNames[run?.agent_id ?? ""] ?? "The agent"} text="is working" />}
             </div>
           </div>
           {idle && canFollowUp && run && (
@@ -186,7 +204,16 @@ export function RunView({ runId, agents, onChanged, onDeleted }: Props) {
   );
 }
 
-const BUTTON = "rounded-md border border-zinc-700 px-3 py-1.5 text-xs font-medium";
+function Working({ name, text }: { name: string; text: string }) {
+  return (
+    <p className="working" role="status">
+      <span className="working-dots" aria-hidden="true"><i /><i /><i /></span>
+      <span><span className="text-zinc-200">{name}</span> {text}</span>
+    </p>
+  );
+}
+
+const BUTTON = "rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-semibold transition-colors";
 const BUTTON_DANGER = `${BUTTON} hover:border-red-500 hover:text-red-300`;
 
 function KeepDiscard({ onKeep, onDiscard }: { onKeep: () => void; onDiscard: () => void }) {
@@ -246,14 +273,14 @@ function DeleteButton({ kept, onDelete }: { kept: boolean; onDelete: () => void 
 function OutcomeBanner({ run }: { run: RunInfo }) {
   if (run.outcome === "kept") {
     return (
-      <p className="mt-3 rounded-md bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+      <p className="mt-3 rounded-lg bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
         Kept on branch <span className="font-mono">{run.branch}</span>. Merge it into your current branch with:{" "}
         <code className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono">git merge {run.branch}</code>
       </p>
     );
   }
   return (
-    <p className="mt-3 rounded-md bg-zinc-800/60 px-3 py-2 text-xs text-zinc-400">
+    <p className="mt-3 rounded-lg bg-zinc-800/60 px-3 py-2 text-xs text-zinc-400">
       Discarded. The worktree and branch were deleted.
     </p>
   );
@@ -298,15 +325,15 @@ function FollowUpBox({ run, agents, onSend }: FollowUpProps) {
   }
 
   return (
-    <div className="border-t border-zinc-800 px-6 py-3">
+    <div className="followup">
       {switching && agent && (
-        <p className="mx-auto mb-2 max-w-3xl rounded-md bg-sky-500/10 px-3 py-1.5 text-xs text-sky-200">
+        <p className="mx-auto mb-2 max-w-4xl rounded-lg bg-sky-500/10 px-3 py-1.5 text-xs text-sky-200">
           Switching to {agent.name}: it starts a new session in the same folder (all changes so far are
           there) and first gets a summary of this run, then your message.
         </p>
       )}
-      <div className="mx-auto flex max-w-3xl flex-wrap gap-2 sm:flex-nowrap">
-        <div className="flex w-full shrink-0 flex-col gap-1.5 self-end sm:w-52">
+      <div className="mx-auto max-w-4xl space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
           {choices.length > 1 && (
             <select
               aria-label="Agent"
@@ -329,6 +356,7 @@ function FollowUpBox({ run, agents, onSend }: FollowUpProps) {
               model={model}
               effort={effort}
               compact
+              inline
               onChange={(m, e) => {
                 setModel(m);
                 setEffort(e);
@@ -336,6 +364,7 @@ function FollowUpBox({ run, agents, onSend }: FollowUpProps) {
             />
           )}
         </div>
+        <div className="flex gap-2">
         <textarea
           value={text}
           onChange={(e) => setText(e.target.value)}
@@ -346,15 +375,16 @@ function FollowUpBox({ run, agents, onSend }: FollowUpProps) {
           placeholder={switching
             ? `What should ${agent?.name ?? "the new agent"} do next? (Ctrl + Enter)`
             : "Follow up: ask for changes, e.g. 'also add input validation' (Ctrl + Enter)"}
-          className="min-w-0 flex-1 resize-none rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm"
+          className="field-input min-w-0 flex-1 resize-none"
         />
         <button
           onClick={send}
           disabled={!text.trim() || sending}
-          className="self-end rounded-md bg-sky-600 px-4 py-2 text-sm font-medium hover:bg-sky-500 disabled:opacity-40"
+          className="run-button self-end"
         >
           {sending ? "Sending..." : switching ? "Switch & send" : "Send"}
         </button>
+        </div>
       </div>
     </div>
   );

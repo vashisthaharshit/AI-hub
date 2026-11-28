@@ -29,17 +29,27 @@ const BANNER: Record<string, { label: string; color: string }> = {
   kept: { label: "Kept", color: "#4ade9b" },
 };
 
-/** `code` in agent text shown as code. */
+/** Agent text: `code` shown as code, and [label](link) as its label (web links stay clickable;
+ *  file:// links, which only mean something to the agent's own machine, become plain code). */
 export function Rich({ text }: { text: string }) {
   return (
     <>
-      {text.split(/(`[^`]+`)/g).map((part, i) =>
-        part.startsWith("`") && part.endsWith("`") && part.length > 2 ? (
+      {text.split(/(\[[^\]\n]+\]\([^)\s]+\)|`[^`]+`)/g).map((part, i) => {
+        const link = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(part);
+        if (link) {
+          const [, label, url] = link;
+          return /^https?:\/\//i.test(url) ? (
+            <a key={i} href={url} target="_blank" rel="noreferrer noopener" className="text-sky-300 underline underline-offset-2">{label}</a>
+          ) : (
+            <code key={i} className="inline-code">{label.replace(/^`|`$/g, "")}</code>
+          );
+        }
+        return part.startsWith("`") && part.endsWith("`") && part.length > 2 ? (
           <code key={i} className="inline-code">{part.slice(1, -1)}</code>
         ) : (
           <span key={i}>{part}</span>
-        ),
-      )}
+        );
+      })}
     </>
   );
 }

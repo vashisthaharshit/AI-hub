@@ -13,9 +13,10 @@ interface Props {
   effort: string;
   onChange: (model: string, effort: string) => void;
   compact?: boolean; // the small version next to the follow-up box
+  inline?: boolean;  // with compact: the pickers sit side by side instead of stacked
 }
 
-export function ModelPicker({ agent, model, effort, onChange, compact = false }: Props) {
+export function ModelPicker({ agent, model, effort, onChange, compact = false, inline = false }: Props) {
   if (agent.models.length === 0) {
     return <p className="text-xs text-zinc-500">{agent.name} uses its default model.</p>;
   }
@@ -27,7 +28,7 @@ export function ModelPicker({ agent, model, effort, onChange, compact = false }:
 
   return (
     <div className="flex flex-col gap-1.5">
-      <div className={`flex gap-2 ${compact ? "flex-col" : ""}`}>
+      <div className={`flex gap-2 ${compact && !inline ? "flex-col" : "flex-wrap"}`}>
         <select
           aria-label="Model"
           value={model}
@@ -40,7 +41,7 @@ export function ModelPicker({ agent, model, effort, onChange, compact = false }:
           {agent.models.map((m) => (
             <option key={m.id} value={m.id}>
               {m.label}
-              {m.note ? " (retiring)" : ""}
+              {m.note && /retir|deprecat|legacy/i.test(m.note) ? " (retiring)" : ""}
             </option>
           ))}
         </select>
