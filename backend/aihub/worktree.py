@@ -21,6 +21,15 @@ class GitError(RuntimeError):
     pass
 
 
+# Files tools make on their own (Python bytecode, test/lint caches, installed
+# packages, OS clutter). An agent running tests creates them; they must never
+# end up in a run's diff or commits, even when the repo's .gitignore forgets
+# them. Git "exclude" pathspecs: nothing in the repo's settings is changed.
+JUNK_DIRS = ("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", "node_modules", ".venv")
+JUNK_FILES = ("*.pyc", "*.pyo", ".DS_Store", "Thumbs.db", "desktop.ini")
+NO_JUNK = [".", *(f":(exclude,glob)**/{d}/**" for d in JUNK_DIRS), *(f":(exclude,glob)**/{f}" for f in JUNK_FILES)]
+
+
 async def _git_bytes(*args: str, cwd: Path) -> bytes:
     proc = await asyncio.create_subprocess_exec(
         "git", *args, cwd=str(cwd),
@@ -70,7 +79,7 @@ async def create_worktree(repo: Path, run_id: str, base_commit: str) -> tuple[st
 async def _track_new_files(worktree: Path) -> None:
     # `git diff` ignores untracked (new) files. "Intent to add" (-N) makes git
     # aware of them without staging their content, so they show in diffs.
-    await _git("add", "--intent-to-add", "--all", cwd=worktree)
+    await _git("add", "--intent-to-add", "--all", "--", *NO_JUNK, cwd=worktree)
 
 
 async def diff(worktree: Path, base: str = "HEAD") -> str:
@@ -157,9 +166,10 @@ def _decode(raw: bytes) -> tuple[str | None, bool, bool]:
 # ---------- keep / discard ----------
 
 async def commit_all(worktree: Path, message: str) -> bool:
-    """Commit every change in the worktree to its branch. False if nothing to commit."""
-    await _git("add", "--all", cwd=worktree)
-    if not (await _git("status", "--porcelain", cwd=worktree)).strip():
+    """Commit every change in the worktree to its branch (junk files left out).
+    False if nothing to commit."""
+    await _git("add", "--all", "--", *NO_JUNK, cwd=worktree)
+    if not (await _git("diff", "--cached", "--name-only", cwd=worktree)).strip():
         return False
     identity: list[str] = []
     try:
