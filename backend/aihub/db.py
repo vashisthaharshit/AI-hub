@@ -115,6 +115,7 @@ CREATE TABLE IF NOT EXISTS step_log (
     output_tokens INTEGER,
     cost_usd      REAL,
     duration_ms   INTEGER,
+    evidence      TEXT,      -- verified | tests | self (NULL: logged before evidence existed)
     created_at    TEXT NOT NULL
 );
 
@@ -192,6 +193,9 @@ class Database:
             for column, sql_type in ADDED_BRAIN_COLUMNS.items():
                 if column not in brain_columns:
                     self.conn.execute(f"ALTER TABLE brain_tasks ADD COLUMN {column} {sql_type}")
+            step_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(step_log)")}
+            if "evidence" not in step_columns:   # how a pass was checked (brain/verify.py)
+                self.conn.execute("ALTER TABLE step_log ADD COLUMN evidence TEXT")
 
     def close(self) -> None:
         self.conn.close()
@@ -415,9 +419,14 @@ class Database:
                               (*row.values(), now_iso()))
 
     def step_stats(self) -> list[dict]:
+        """Passes count only with real evidence (verified or tests); a pass on the agent's word
+        alone is counted apart as "unverified" (it says nothing about the model size)."""
         rows = self.conn.execute(
-            "SELECT step_type, difficulty, tier, SUM(passed) AS passed, COUNT(*) AS total FROM step_log"
-            " GROUP BY step_type, difficulty, tier ORDER BY step_type, difficulty, tier").fetchall()
+            "SELECT step_type, difficulty, tier,"
+            " SUM(CASE WHEN passed = 1 AND evidence IN ('verified', 'tests') THEN 1 ELSE 0 END) AS passed,"
+            " SUM(CASE WHEN passed = 0 OR evidence IN ('verified', 'tests') THEN 1 ELSE 0 END) AS total,"
+            " SUM(CASE WHEN passed = 1 AND (evidence IS NULL OR evidence = 'self') THEN 1 ELSE 0 END) AS unverified"
+            " FROM step_log GROUP BY step_type, difficulty, tier ORDER BY step_type, difficulty, tier").fetchall()
         return [dict(r) for r in rows]
 
     def get_setting(self, key: str, default=None):

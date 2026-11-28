@@ -18,6 +18,7 @@ from aihub.agents.registry import AgentRegistry
 from aihub.apps.guide import pick_writer
 from aihub.brain import learning, planner, router, triage
 from aihub.brain.digest import repo_digest
+from aihub.brain.graph import CodeGraph
 from aihub.db import Database, now_iso
 from aihub.models import (
     BrainCreate, BrainPlan, BrainPlanRequest, BrainSettings, BrainTask, BrainTaskEdit, PlanStep, TriageResult,
@@ -33,10 +34,14 @@ class BrainError(RuntimeError):
 
 
 class Brain:
-    def __init__(self, db: Database, summarizer: Summarizer, registry: AgentRegistry):
+    def __init__(self, db: Database, summarizer: Summarizer, registry: AgentRegistry, graph: CodeGraph | None = None):
         self.db = db
         self.summarizer = summarizer
         self.registry = registry
+        if graph is None:
+            from aihub.brain.memory import CodeIndex
+            graph = CodeGraph(CodeIndex())
+        self.graph = graph   # the code graph: facts for the planner, and a difficulty floor
         self._locks: dict[str, asyncio.Lock] = {}
 
     def settings(self) -> BrainSettings:
@@ -156,12 +161,13 @@ class Brain:
                     learning.count_override(self.db, "small_to_plan")
                 task.triage = TriageResult(size="big", how="user", reasons=["you chose to plan it"])
             digest = await asyncio.to_thread(repo_digest, Path(task.repo_path))
+            facts = await self._code_facts(task)
 
             problems: list[str] | None = None
             for attempt in range(2):   # one retry if the plan has problems
                 text = planner.planner_input(task.request, digest.text, task.test_command,
                                              task.questions if final else [], task.answers if final else [],
-                                             problems)
+                                             problems, code_facts=facts)
                 answer, made_by = await self._ask(planner.INSTRUCTIONS, text, PLAN_TOKENS)
                 try:
                     data = planner.parse(answer)
@@ -169,7 +175,9 @@ class Brain:
                     if questions:
                         task.questions, task.answers, task.plan, task.state = questions, [], None, "asking"
                         return self._save(task)
-                    plan = planner.build_plan(planner.steps_of(data), made_by)
+                    steps = planner.steps_of(data)
+                    signals = await self._signals(task, steps)
+                    plan = planner.build_plan(steps, made_by, signals=signals)
                 except planner.PlanError as exc:
                     if attempt == 0:
                         problems = [str(exc)]
@@ -181,6 +189,21 @@ class Brain:
             task.plan, task.state = plan, "planned"
             await self.route(task)
             return self._save(task)
+
+    async def _code_facts(self, task: BrainTask) -> str | None:
+        """Facts about the code the request seems to touch (never breaks planning)."""
+        query = " ".join([task.request, *task.answers])
+        try:
+            return await asyncio.to_thread(self.graph.planner_facts, Path(task.repo_path), query) or None
+        except Exception:  # noqa: BLE001 - a repo the graph can't read just plans without facts
+            return None
+
+    async def _signals(self, task: BrainTask, steps: list[PlanStep]) -> dict[str, dict] | None:
+        paths = sorted({f for s in steps for f in s.files})
+        try:
+            return await asyncio.to_thread(self.graph.signals, Path(task.repo_path), paths)
+        except Exception:  # noqa: BLE001
+            return None
 
     # ---------- the user's changes ----------
 

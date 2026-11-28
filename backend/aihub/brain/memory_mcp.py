@@ -18,9 +18,24 @@ PROTOCOL_VERSION = "2025-06-18"
 READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
 
 TOOLS = [
+    {"name": "related",
+     "description": "The files, functions, API routes, frontend callers and tests connected to a feature or "
+                    "name (e.g. \"login\", \"workspace settings\", \"/api/runs\"). Use it first instead of "
+                    "searching file by file.",
+     "annotations": READ_ONLY,
+     "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}},
+    {"name": "impact",
+     "description": "What depends on a file: the files that import it (directly and through those), its API "
+                    "routes and who calls them, and its tests. Check before changing a shared file.",
+     "annotations": READ_ONLY,
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}},
+    {"name": "tests_for",
+     "description": "The test files that test a file (sure: they import it; maybe: matched by name).",
+     "annotations": READ_ONLY,
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}},
     {"name": "find_code",
-     "description": "Where a function, class or variable is defined in this repo, and which files use it. "
-                    "Faster and cheaper than searching the files yourself.",
+     "description": "Where a function, class or variable is defined in this repo, which files use it, and "
+                    "which functions call it. Faster and cheaper than searching the files yourself.",
      "annotations": READ_ONLY,
      "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}},
     {"name": "search_notes",

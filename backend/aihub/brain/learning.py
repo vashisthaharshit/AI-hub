@@ -1,7 +1,10 @@
 """Learning from history: which model sizes actually pass which kinds of steps.
 
 Every attempt at a Brain step is logged (step type, difficulty, agent, model,
-model size, mode, passed?, tokens, cost). The router reads the totals:
+model size, mode, passed?, how it was checked, tokens, cost). Only passes with
+real evidence count (brain/verify.py: a check command or the tests passed); a
+pass on the agent's word alone would teach "small models are fine" from steps
+nobody checked. The router reads the totals:
 
   - a SMALLER model size has passed this kind of step often enough
     (>= MIN_SAMPLES tries, >= DOWN_RATE passed) -> use the smaller size (cheaper)
@@ -47,11 +50,11 @@ def adjust(level: int, step_type: str, difficulty: str, mode: str, stats: Stats 
 
 def record(db: Database, *, workspace_id: str | None, task_id: str, step_type: str, difficulty: str,
            agent_id: str, model: str | None, tier: str, mode: str, passed: bool, attempt: int,
-           input_tokens: int | None = None, output_tokens: int | None = None, cost_usd: float | None = None,
+           evidence: str | None = None, input_tokens: int | None = None, output_tokens: int | None = None, cost_usd: float | None = None,
            duration_ms: int | None = None) -> None:
     db.log_step(workspace_id=workspace_id, task_id=task_id, step_type=step_type, difficulty=difficulty,
                 agent_id=agent_id, model=model, tier=tier, mode=mode, passed=int(passed), attempt=attempt,
-                input_tokens=input_tokens, output_tokens=output_tokens, cost_usd=cost_usd, duration_ms=duration_ms)
+                evidence=evidence, input_tokens=input_tokens, output_tokens=output_tokens, cost_usd=cost_usd, duration_ms=duration_ms)
 
 
 def count_override(db: Database, kind: str) -> None:
@@ -63,7 +66,9 @@ def count_override(db: Database, kind: str) -> None:
 
 def summary(db: Database) -> BrainLearning:
     stats = load(db)
-    rows = [StepStat(step_type=t, difficulty=d, tier=tier, passed=p, total=n) for (t, d, tier), (p, n) in sorted(stats.items())]
+    unverified = {(r["step_type"], r["difficulty"], r["tier"]): int(r["unverified"] or 0) for r in db.step_stats()}
+    rows = [StepStat(step_type=t, difficulty=d, tier=tier, passed=p, total=n, unverified=unverified.get((t, d, tier), 0))
+            for (t, d, tier), (p, n) in sorted(stats.items())]
     adjustments = []
     for step_type, difficulty in sorted({(t, d) for t, d, _ in stats}):
         for level in range(3):

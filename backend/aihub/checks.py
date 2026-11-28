@@ -10,6 +10,7 @@ Phase 4 router):
 """
 
 import asyncio
+import os
 import time
 from pathlib import Path
 
@@ -33,7 +34,8 @@ async def measure(worktree_path: Path, base_commit: str, test_command: str | Non
     return metrics
 
 
-async def run_tests(command: str, cwd: Path) -> tuple[int, str, int]:
+async def run_tests(command: str, cwd: Path, timeout_s: int = TEST_TIMEOUT_S,
+                    env: dict[str, str] | None = None) -> tuple[int, str, int]:
     """Run the user's test command through the shell. Returns (exit code, output, ms).
 
     The shell is used on purpose: test commands are things like
@@ -41,15 +43,16 @@ async def run_tests(command: str, cwd: Path) -> tuple[int, str, int]:
     """
     start = time.monotonic()
     proc = await asyncio.create_subprocess_shell(
-        command, cwd=str(cwd),
+        command, cwd=str(cwd), env={**os.environ, **env} if env else None,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,  # one combined log
     )
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(), TEST_TIMEOUT_S)
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout_s)
         code = proc.returncode
         output = out.decode("utf-8", errors="replace")
     except asyncio.TimeoutError:
         proc.kill()
         await proc.wait()
-        code, output = -1, f"Tests timed out after {TEST_TIMEOUT_S // 60} minutes."
+        code, output = -1, (f"Timed out after {timeout_s // 60} minutes." if timeout_s >= 120
+                            else f"Timed out after {timeout_s} seconds.")
     return code, output, int((time.monotonic() - start) * 1000)

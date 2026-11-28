@@ -17,7 +17,8 @@ Two kinds of knowledge, one store (SQLite):
 
 Agents reach it two ways:
   - their brief already contains the few notes most relevant to their step
-  - tools (brain/memory_mcp.py): find_code, search_notes, add_note, task_status
+  - tools (brain/memory_mcp.py): related, impact, tests_for (the code graph,
+    brain/graph.py), find_code, search_notes, add_note, task_status
 """
 
 import ast
@@ -57,8 +58,10 @@ PATH_RE = re.compile(r"[\w./-]+\.(?:py|tsx?|jsx?|mjs|css|html|md|json|toml|ya?ml
 
 class Memory:
     def __init__(self, db: Database):
+        from aihub.brain.graph import CodeGraph
         self.db = db
         self.code = CodeIndex()
+        self.graph = CodeGraph(self.code)   # how files, functions, routes and tests connect
 
     def add(self, *, workspace_id: str | None, task_id: str | None, text: str, files: list[str],
             folder: Path, scope: str = "task") -> MemoryNote | None:

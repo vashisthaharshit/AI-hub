@@ -232,7 +232,10 @@ def test_failed_step_retries_with_a_stronger_model(tmp_path, repo):
         retry_prompt, options = adapter.prompts[1]
         assert "isn't done yet" in retry_prompt and options.model == "mid" and options.resume_session_id
         stats = learning.load(db)
-        assert stats[("build", "easy", "small")] == (0, 1) and stats[("build", "easy", "medium")] == (1, 1)
+        # the failure counts; the pass doesn't: no tests or check command ran, only the agent's word
+        assert stats[("build", "easy", "small")] == (0, 1) and stats[("build", "easy", "medium")] == (0, 0)
+        assert prog.evidence == "self"
+        assert {r["tier"]: r["unverified"] for r in db.step_stats()}["medium"] == 1
 
     asyncio.run(go())
 
@@ -342,7 +345,11 @@ def test_learning_adjusts_the_model_size(tmp_path):
     db = Database(tmp_path / "a.db")
     for passed in [1] * 9 + [0]:
         learning.record(db, workspace_id="ws", task_id="t", step_type="test", difficulty="medium", agent_id="fake",
-                        model="small", tier="small", mode="balanced", passed=bool(passed), attempt=1)
+                        model="small", tier="small", mode="balanced", passed=bool(passed), attempt=1,
+                        evidence="verified" if passed else None)
+    for _ in range(3):   # passes nobody checked don't count
+        learning.record(db, workspace_id="ws", task_id="t", step_type="test", difficulty="medium", agent_id="fake",
+                        model="small", tier="small", mode="balanced", passed=True, attempt=1, evidence="self")
     stats = learning.load(db)
     assert learning.adjust(1, "test", "medium", "balanced", stats)[0] == 0          # small passes 9/10: use it
     assert learning.adjust(1, "test", "medium", "best", stats)[0] == 1              # Best never steps down
@@ -350,7 +357,7 @@ def test_learning_adjusts_the_model_size(tmp_path):
     router.route(plan, [AgentStatus(id="fake", name="Fake", state="ready", models=MODELS)], "balanced", stats)
     assert plan.steps[0].assignment.model == "small" and "learned" in plan.steps[0].assignment.reason
     summary = learning.summary(db)
-    assert summary.adjustments and summary.stats[0].total == 10
+    assert summary.adjustments and summary.stats[0].total == 10 and summary.stats[0].unverified == 3
 
 
 def test_step_up_choices():
@@ -399,7 +406,8 @@ def test_memory_tool_server_lists_its_tools(capsys):
 
     memory_mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     tools = json.loads(capsys.readouterr().out)["result"]["tools"]
-    assert {t["name"] for t in tools} == {"find_code", "search_notes", "add_note", "task_status"}
+    assert {t["name"] for t in tools} == {"related", "impact", "tests_for", "find_code", "search_notes", "add_note",
+                                         "task_status"}
 
 
 def test_memory_tool_answers_for_a_running_step(tmp_path, repo):

@@ -179,9 +179,12 @@ flowchart LR
 
 - **Triage** uses simple rules first (free and instant). Only when they aren't sure does it ask the cheapest
   model available. When still unsure it runs the job directly: you can always click **Plan it instead**.
-- **The planner** is a cheap model that reads a short summary of your repo made by code, not the whole repo.
-  AI-Hub then checks the plan itself: steps that run at the same time never touch the same files, every step
-  says how to check it worked, and a final **review** step is added for a second pair of eyes.
+- **The planner** is a cheap model that reads a short summary of your repo made by code, not the whole repo,
+  plus facts from the **code graph** about the code your request touches (real paths, sizes, who depends on
+  what, which tests exist). AI-Hub then checks the plan itself: steps that run at the same time never touch the
+  same files, a wrong file path is corrected, a step that touches many or widely used files can't stay "easy",
+  every step says how to check it worked (often with a **check command** AI-Hub runs), and a final **review**
+  step is added for a second pair of eyes.
 - **The router** chooses for each step, with the reason shown:
 
   | | Easy step | Medium step | Hard step |
@@ -195,19 +198,25 @@ flowchart LR
 
 **Running a plan.** Everything happens on a copy (branch `aihub/brain-<task>`); your folder isn't touched.
 Steps that run at the same time each get their own copy and are merged afterwards; if two changed the same lines,
-an agent combines them. A step is checked when it finishes (no error, not blocked, and the tests pass if they passed
-before the plan). A failed check gets **one retry with a stronger model**; after that the Brain asks you: try again,
+an agent combines them. A step is checked when it finishes: no error, not blocked, the tests pass (if they passed
+before the plan), something actually changed, the code compiles, no tests were deleted or skipped, and its check
+command (if it has one) passes. Each passed step shows how it was checked: **verified** (its check passed, or the
+tests passed with new tests), **tests passed**, or **agent's word only**. A failed check gets **one retry with a stronger model**; after that the Brain asks you: try again,
 skip, or stop. With **Approve each step** it pauses before every step so you can change the brief.
 When everything is done you see all the changes and the test result, then **Keep** (the branch stays; merge it with
 `git merge aihub/brain-<task>`) or **Discard**.
 
 **Project memory.** Agents leave short notes (decisions, gotchas, where things are). Later steps get the relevant
-notes in their brief, and can call tools to **find code** (where a function is defined and used, worked out by code)
-or **search notes**, instead of exploring the repo again. Notes from kept tasks stay for future tasks, marked
+notes in their brief, and can call tools instead of exploring the repo again: **related** (the files, routes,
+frontend callers and tests connected to a feature, from the code graph), **impact** (what depends on a file),
+**tests for** a file, **find code** (where a function is defined, used and called) and **search notes**. The code
+graph is built by code, not AI (imports, calls, API routes, frontend → backend requests, tests) and re-reads only
+changed files. Notes from kept tasks stay for future tasks, marked
 "maybe outdated" when their files change. See and delete them in **Workspace settings**.
 
 **Learning.** Every step's result is saved. When a smaller model reliably passes a kind of step, the router uses
-it (cheaper); when a model keeps failing one, it picks a bigger one. See it in **Settings → Brain: what it learned**.
+it (cheaper); when a model keeps failing one, it picks a bigger one. Only passes with real evidence count (a check
+command or the tests passed), so it doesn't learn from steps nobody checked. See it in **Settings → Brain: what it learned**.
 
 Runs started by a Brain task stay in Brain; **Move to Manual** brings one over to keep chatting with it there.
 
@@ -314,6 +323,8 @@ Adding an agent = one adapter file in [`backend/aihub/agents/`](backend/aihub/ag
 - [x] **Project memory.** Agents look things up (notes, where code lives) instead of re-exploring the repo
 - [x] **Learning from history.** The router learns which model sizes pass which kinds of steps
 - [x] **Antigravity CLI.** A third agent, in Manual and in the Brain (router sizes, project memory)
+- [x] **Evidence and the code graph.** Steps checked by commands, not only the agent's word; a code graph for
+  agents and the planner
 - [ ] **More agents.** OpenCode and other CLI agents
 - [ ] **One-click installer.** No cloning or terminal needed
 

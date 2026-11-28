@@ -104,7 +104,7 @@ export function BrainTaskView({ taskId, workspace, agents, onChanged, onDeleted,
   function addStep() {
     let n = steps.length + 1;
     while (steps.some((s) => s.id === `s${n}`)) n += 1;
-    const step: PlanStep = { id: `s${n}`, title: "New step", type: "build", difficulty: "medium", files: [], depends_on: [], brief: "", done_when: "", assignment: null };
+    const step: PlanStep = { id: `s${n}`, title: "New step", type: "build", difficulty: "medium", files: [], depends_on: [], brief: "", done_when: "", check: null, assignment: null };
     const review = steps.findIndex((s) => s.type === "review");
     setSteps((all) => (review === -1 ? [...all, step] : [...all.slice(0, review), step, ...all.slice(review)]));
     setDirty(true);
@@ -561,12 +561,26 @@ function StepCard({ number, step: s, agents, open, onToggle, others, onChange, o
           {!review && (
             <>
               <label className="field">
+                <span>
+                  Check command <span className="text-zinc-600">(AI-Hub runs it after the step; it must exit with 0. Empty = none)</span>
+                </span>
+                <input
+                  value={s.check ?? ""}
+                  onChange={(e) => onChange({ check: e.target.value.trim() ? e.target.value : null })}
+                  placeholder="e.g. pytest tests/test_auth.py -q"
+                  className="field-input font-mono text-[13px]"
+                />
+              </label>
+              <label className="field">
                 <span>Files it changes <span className="text-zinc-600">(comma-separated)</span></span>
                 <input
                   value={s.files.join(", ")}
                   onChange={(e) => onChange({ files: e.target.value.split(",").map((f) => f.trim()).filter(Boolean) })}
                   className="field-input font-mono text-[13px]"
                 />
+                {(s.new_files?.length ?? 0) > 0 && (
+                  <span className="text-xs text-zinc-500">New (not in the repo yet): {s.new_files!.join(", ")}</span>
+                )}
               </label>
               {others.length > 0 && (
                 <div className="field">

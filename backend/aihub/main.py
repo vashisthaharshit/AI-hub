@@ -122,8 +122,8 @@ async def lifespan(app: FastAPI):
     app.state.installer = tools.Installer()
     app.state.guides = Guides(db, app.state.summarizer, app.state.registry)
     app.state.setup_values = SetupValues(db, app.state.secrets)
-    app.state.brain = Brain(db, app.state.summarizer, app.state.registry)
     app.state.memory = Memory(db)
+    app.state.brain = Brain(db, app.state.summarizer, app.state.registry, graph=app.state.memory.graph)
     app.state.brain_runner = BrainRunner(db, app.state.runs, app.state.registry, app.state.brain, app.state.memory)
     app.state.brain_runner.recover()   # plans that were running when AI-Hub closed
     workspaces.adopt_orphans(db)   # chats made before workspaces existed

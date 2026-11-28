@@ -11,6 +11,12 @@ trusting a small model):
     - 1-5 work steps, each with a title, a brief and a "done when" check
     - no circular "depends on"
   fixed automatically (and the user is told, in plan.notes)
+    - difficulty floor, from the code graph (brain/graph.py): a step that
+      touches many files, big files or files many others depend on can't be
+      "easy" (code only ever raises the planner's guess, never lowers it)
+    - a check command that could change files or reach the network is dropped
+    - a path that doesn't exist: if exactly one real file has that name, the
+      path is corrected to it; else it counts as a new file (no extra AI call)
     - two steps that could run at the same time but share a file: the later
       one now waits for the earlier one (parallel steps never edit the same file)
     - a final review step, by a fresh pair of eyes, depends on every other step
@@ -22,6 +28,7 @@ waves = the order things run in: every step in a wave can run in parallel.
 import json
 import re
 
+from aihub.brain import verify
 from aihub.models import BrainPlan, PlanStep
 
 MAX_WORK_STEPS = 5
@@ -37,16 +44,22 @@ Rules:
 - 2 to {MAX_WORK_STEPS} work steps. Never split work that touches the same files into steps that run
   at the same time; make one wait for the other with depends_on.
 - Each step: a short title, a type ({", ".join(STEP_TYPES)}), a difficulty ({", ".join(DIFFICULTIES)}),
-  the files or folders it will likely touch (repo-relative paths, new files allowed),
-  depends_on (ids of steps that must finish first), a brief (what the agent must do, 1-4 sentences,
-  specific to this repo), and done_when (a concrete check: a command that passes, a file that exists...).
+  the files or folders it will likely touch (repo-relative paths; mark files that don't exist yet with
+  " (new)", e.g. "backend/auth/tokens.py (new)"), depends_on (ids of steps that must finish first),
+  a brief (what the agent must do, 1-4 sentences, specific to this repo), done_when (in words: how to
+  tell it works), and check: ONE quick shell command that exits with 0 only when the step works, or null.
+  Good checks: a test file the step adds or changes ("pytest tests/test_auth.py -q", "npm test -- auth"),
+  or a one-line python command that imports or calls the new code. A check must work on Windows and
+  Linux, only look (never change files, install packages or use the network) and finish in under 2 minutes.
+- Use the "Code that looks related" facts: real file paths, sizes, who depends on what, which tests exist.
+  A step that changes a big file, many files, or a file many others use is not "easy".
 - Don't add a final review step; it is added for you.
 - Only if the request is too vague to plan well, ask at most {MAX_QUESTIONS} short questions instead.
 
 Answer with JSON only, one of:
 {{"questions": ["..."]}}
 {{"steps": [{{"id": "s1", "title": "...", "type": "build", "difficulty": "medium", "files": ["..."],
-  "depends_on": [], "brief": "...", "done_when": "..."}}]}}"""
+  "depends_on": [], "brief": "...", "done_when": "...", "check": "pytest tests/test_x.py -q"}}]}}"""
 
 
 class PlanError(RuntimeError):
@@ -54,10 +67,14 @@ class PlanError(RuntimeError):
 
 
 def planner_input(request: str, digest: str, test_command: str | None,
-                  questions: list[str], answers: list[str], problems: list[str] | None = None) -> str:
+                  questions: list[str], answers: list[str], problems: list[str] | None = None,
+                  code_facts: str | None = None) -> str:
     parts = [f"Request:\n{request.strip()}"]
     if test_command:
         parts.append(f"The repo's test command: {test_command}")
+    if code_facts:
+        parts.append("Code that looks related (found by code, not guessed; sizes in lines, "
+                     f"'used by' = files that import it):\n{code_facts}")
     if questions:
         qa = "\n".join(f"Q: {q}\nA: {(answers[i] if i < len(answers) else '').strip() or '(no answer)'}"
                        for i, q in enumerate(questions))
@@ -88,6 +105,21 @@ def questions_of(data: dict) -> list[str]:
     return []
 
 
+NEW_MARK = re.compile(r"\s*\((?:new|new file)\)\s*$", re.I)
+
+
+def _files(value) -> tuple[list[str], list[str]]:
+    """(all paths, the ones marked "(new)") without the marks."""
+    paths, new = [], []
+    for p in _str_list(value):
+        clean = NEW_MARK.sub("", p).strip().strip("/")
+        if clean:
+            paths.append(clean)
+            if clean != p.strip("/"):
+                new.append(clean)
+    return paths, new
+
+
 def _str_list(value) -> list[str]:
     if isinstance(value, str):
         value = [value]
@@ -104,15 +136,20 @@ def steps_of(data: dict) -> list[PlanStep]:
             continue
         kind = str(s.get("type") or "build").strip().lower()
         diff = str(s.get("difficulty") or "medium").strip().lower()
+        files, new_files = _files(s.get("files"))
+        check = s.get("check")
+        check = str(check).strip() if check and str(check).strip().lower() not in ("null", "none") else None
         steps.append(PlanStep(
             id=str(s.get("id") or f"s{i}").strip() or f"s{i}",
             title=str(s.get("title") or "").strip(),
             type=kind if kind in STEP_TYPES else "build",
             difficulty=diff if diff in DIFFICULTIES else "medium",
-            files=_str_list(s.get("files")),
+            files=files,
+            new_files=new_files,
             depends_on=_str_list(s.get("depends_on")),
             brief=str(s.get("brief") or "").strip(),
             done_when=str(s.get("done_when") or "").strip(),
+            check=check,
         ))
     return steps
 
@@ -159,8 +196,31 @@ def _overlap(a: list[str], b: list[str]) -> str | None:
     return None
 
 
-def check(steps: list[PlanStep]) -> tuple[list[PlanStep], list[str], list[str]]:
-    """(fixed steps, notes for the user, problems that need a new plan)."""
+LEVELS = {"easy": 0, "medium": 1, "hard": 2}
+
+
+def difficulty_floor(step: PlanStep, signals: dict[str, dict]) -> tuple[str | None, str]:
+    """The lowest difficulty the code allows for a step, and why (None = no floor)."""
+    known = [signals[p] for p in step.files if p in signals and signals[p].get("exists")]
+    paths = len(step.files)
+    code_files = sum(k.get("files", 1) for k in known) + len(step.new_files)
+    lines = sum(k.get("lines", 0) for k in known)
+    fan_in = max((k.get("fan_in", 0) for k in known), default=0)
+    if paths >= 8 or code_files >= 15 or lines >= 4000:
+        return "hard", f"it touches {code_files} code files ({lines} lines)"
+    if paths >= 4 or code_files >= 5:
+        return "medium", f"it touches {code_files} code files"
+    if fan_in >= 8:
+        return "medium", f"{fan_in} other files depend on what it changes"
+    if lines >= 2000:
+        return "medium", f"the files it changes have {lines} lines"
+    return None, ""
+
+
+def check(steps: list[PlanStep], signals: dict[str, dict] | None = None) -> tuple[list[PlanStep], list[str], list[str]]:
+    """(fixed steps, notes for the user, problems that need a new plan).
+
+    signals: per planned path, from the code graph (CodeGraph.signals); None = no code facts."""
     notes, problems = [], []
     work = [s for s in steps if s.type != "review"]
     reviews = [s for s in steps if s.type == "review"]
@@ -185,6 +245,29 @@ def check(steps: list[PlanStep]) -> tuple[list[PlanStep], list[str], list[str]]:
         dropped = [d for d in s.depends_on if d not in seen or d == s.id]
         if dropped:
             s.depends_on = [d for d in s.depends_on if d not in dropped]
+        why_not = verify.check_command_problem(s.check)
+        if why_not:
+            notes.append(f"'{s.title}': its check command ({s.check}) won't be run: {why_not}.")
+            s.check = None
+        if signals is not None:
+            unmarked = []
+            for i, f in enumerate(list(s.files)):
+                info = signals.get(f, {})
+                if f in s.new_files or info.get("exists", True):
+                    continue
+                if info.get("suggest") and info["suggest"] not in s.files:
+                    s.files[i] = info["suggest"]
+                    notes.append(f"'{s.title}': {f} doesn't exist; using {info['suggest']}.")
+                else:
+                    s.new_files.append(f)
+                    unmarked.append(f)
+            if unmarked:
+                notes.append(f"'{s.title}': treated as new file{'s' if len(unmarked) > 1 else ''} "
+                             f"(not in the repo yet): {', '.join(unmarked[:4])}.")
+            floor, why = difficulty_floor(s, signals)
+            if floor and LEVELS[floor] > LEVELS[s.difficulty]:
+                notes.append(f"'{s.title}' is now {floor} (was {s.difficulty}): {why}.")
+                s.difficulty = floor
     if _waves(work) is None:
         problems.append("Some steps wait for each other in a circle.")
         return work, notes, problems
@@ -215,8 +298,9 @@ def check(steps: list[PlanStep]) -> tuple[list[PlanStep], list[str], list[str]]:
     return [*work, review], notes, problems
 
 
-def build_plan(steps: list[PlanStep], made_by: str | None = None, extra_notes: list[str] | None = None) -> BrainPlan:
-    fixed, notes, problems = check(steps)
+def build_plan(steps: list[PlanStep], made_by: str | None = None, extra_notes: list[str] | None = None,
+               signals: dict[str, dict] | None = None) -> BrainPlan:
+    fixed, notes, problems = check(steps, signals)
     waves = _waves(fixed) or []
     work = [s for s in fixed if s.type != "review"]
     return BrainPlan(steps=fixed, waves=waves, notes=[*(extra_notes or []), *notes], problems=problems,

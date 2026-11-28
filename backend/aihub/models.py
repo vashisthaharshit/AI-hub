@@ -568,7 +568,9 @@ class PlanStep(BaseModel):
     files: list[str] = Field(default_factory=list)       # what it will likely touch (decides what runs in parallel)
     depends_on: list[str] = Field(default_factory=list)  # step ids that must finish first
     brief: str                                           # what the agent is told to do
-    done_when: str                                       # how AI-Hub checks it worked
+    done_when: str                                       # how AI-Hub checks it worked (in words)
+    check: str | None = None                             # a command that exits 0 when the step works (run by AI-Hub)
+    new_files: list[str] = Field(default_factory=list)   # files in `files` that don't exist yet
     assignment: StepAssignment | None = None             # agent + model + effort (the router fills it in)
 
 
@@ -682,6 +684,11 @@ class StepProgress(BaseModel):
     branch: str | None = None          # parallel steps get their own branch + worktree
     worktree_path: str | None = None
     merged: bool = False               # a parallel step's work is in the task branch
+    # how a passed step was checked (brain/verify.py): verified = its check command passed, or the
+    # tests passed and it changed tests; tests = the repo's tests passed; self = only the agent's word
+    evidence: Literal["verified", "tests", "self"] | None = None
+    evidence_detail: str | None = None
+    warnings: list[str] = Field(default_factory=list)
 
 
 class ExecutionLogEntry(BaseModel):
@@ -739,8 +746,9 @@ class StepStat(BaseModel):
     step_type: str
     difficulty: str
     tier: str
-    passed: int
-    total: int
+    passed: int                # passes with real evidence (verified / tests)
+    total: int                 # those passes + every failure
+    unverified: int = 0        # passes on the agent's word only: not counted
 
 
 class BrainLearning(BaseModel):

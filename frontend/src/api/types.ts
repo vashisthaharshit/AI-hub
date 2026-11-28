@@ -442,7 +442,9 @@ export interface PlanStep {
   files: string[]; // what it will likely touch; decides what runs in parallel
   depends_on: string[]; // step ids that must finish first
   brief: string; // what the agent is told to do
-  done_when: string; // how AI-Hub checks it worked
+  done_when: string; // how AI-Hub checks it worked (in words)
+  check?: string | null; // a command that exits 0 when the step works (AI-Hub runs it)
+  new_files?: string[]; // files in `files` that don't exist yet
   assignment: StepAssignment | null; // the router fills it in
 }
 
@@ -527,7 +529,14 @@ export interface StepProgress {
   branch: string | null;
   worktree_path: string | null;
   merged: boolean;
+  // how a passed step was checked: verified = its check command passed (or tests passed and it changed
+  // tests); tests = the repo's tests passed; self = only the agent's word
+  evidence?: Evidence | null;
+  evidence_detail?: string | null;
+  warnings?: string[];
 }
+
+export type Evidence = "verified" | "tests" | "self";
 
 export type ExecutionState = "running" | "waiting" | "done" | "stopped" | "failed" | "kept" | "discarded";
 
@@ -567,8 +576,9 @@ export interface StepStat {
   step_type: string;
   difficulty: string;
   tier: string;
-  passed: number;
-  total: number;
+  passed: number; // passes with real evidence (verified / tests)
+  total: number; // those passes + every failure
+  unverified?: number; // passes on the agent's word only: not counted
 }
 
 export interface BrainLearning {

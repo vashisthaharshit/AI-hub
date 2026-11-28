@@ -18,6 +18,11 @@ and watch the agent like any run. A step is checked after its turn:
   - it didn't report "STEP RESULT: blocked"
   - steps that run alone: the tests pass (only if they passed before the plan
     started; tests that were already failing aren't held against a step)
+  - free checks (brain/verify.py): something changed, the code compiles, no
+    tests deleted or skipped
+  - the step's own check command, if the plan has one, exits with 0
+A passed step gets an evidence level (verified / tests / self) and only real
+evidence teaches the router (brain/learning.py).
 A failed check gets ONE retry with a stronger model (router.step_up): the
 same run continues, so the agent sees what went wrong. After that, you decide:
 retry, skip the step, or stop.
@@ -35,7 +40,7 @@ from pathlib import Path
 
 from aihub import checks, config, worktree
 from aihub.agents.registry import AgentRegistry
-from aihub.brain import learning, router
+from aihub.brain import learning, router, verify
 from aihub.brain.memory import Memory, format_notes, parse_report
 from aihub.brain.tasks import Brain, BrainError
 from aihub.db import Database, now_iso
@@ -235,7 +240,18 @@ class BrainRunner:
         task_id, step_id, folder = entry
         task = self.brain.get(task_id)
         if tool == "find_code":
-            return await asyncio.to_thread(self.memory.code.find, Path(folder), str(args.get("name", "")))
+            name = str(args.get("name", ""))
+            text = await asyncio.to_thread(self.memory.code.find, Path(folder), name)
+            callers = await asyncio.to_thread(self.memory.graph.callers_of, Path(folder), name.strip())
+            if callers:
+                text += "\nCalled by:\n" + "\n".join(f"- {c}" for c in callers)
+            return text
+        if tool == "related":
+            return await asyncio.to_thread(self.memory.graph.related, Path(folder), str(args.get("query", "")))
+        if tool == "impact":
+            return await asyncio.to_thread(self.memory.graph.impact, Path(folder), str(args.get("path", "")))
+        if tool == "tests_for":
+            return await asyncio.to_thread(self.memory.graph.tests_for, Path(folder), str(args.get("path", "")))
         if tool == "search_notes":
             notes = self.memory.search(str(args.get("query", "")), workspace_id=task.workspace_id, task_id=task.id,
                                        folder=Path(folder), limit=8)
@@ -380,11 +396,16 @@ class BrainRunner:
                 self._mut(task_id, lambda t: setattr(t.execution, "message", f"Working on: {step.title}"))
                 run = await self.runs.wait(run.id)
                 ok, why, summary, notes = self._judge(run, judge_tests)
-                self._remember(task, sid, notes, folder)
-                self._learn(task, step, assignment, run, ok, attempt)
+                evidence = detail = None
+                warnings: list[str] = []
                 if ok:
-                    self._mut(task_id, lambda t: (self._set_step(t, sid, state="passed", message=summary),
-                                                  self._log(t.execution, f"{step.title}: passed.")))
+                    ok, why, evidence, detail, warnings = await self._verify(task_id, step, run, folder, base, judge_tests)
+                self._remember(task, sid, notes, folder)
+                self._learn(task, step, assignment, run, ok, attempt, evidence)
+                if ok:
+                    self._mut(task_id, lambda t: (self._set_step(t, sid, state="passed", message=summary, evidence=evidence,
+                                                                 evidence_detail=detail, warnings=warnings),
+                                                  self._log(t.execution, f"{step.title}: passed ({detail}).")))
                     return True
                 self._mut(task_id, lambda t: (self._set_step(t, sid, state="failed", message=why),
                                               self._log(t.execution, f"{step.title}: didn't pass ({why[:120]}).")))
@@ -421,7 +442,10 @@ class BrainRunner:
                      why: str, token: str, parallel: bool) -> RunInfo:
         """Continue the same run (it remembers what it tried); a new run if that isn't possible."""
         message = (f"Your step isn't done yet: {why}\n\nFix it. Change only what this step needs. "
-                   "When you finish, end your reply with the STEP RESULT and NOTES lines again.")
+                   + (f"AI-Hub runs this check after you: {step.check}\nIf the check command itself is wrong (not your "
+                      "code), end with STEP RESULT: blocked: the check command is wrong because <why>. "
+                      if step.check else "")
+                   + "When you finish, end your reply with the STEP RESULT and NOTES lines again.")
         try:
             return await self.runs.follow_up(run.id, message, model=a.model, effort=a.effort,
                                              agent_id=a.agent_id if a.agent_id != run.agent_id else None)
@@ -454,15 +478,38 @@ class BrainRunner:
             return False, f"the tests fail ({run.metrics.test_command}):\n{_tail(run.metrics.test_output)}", summary, notes
         return True, "", (summary or "Done.")[:300], notes
 
+    async def _verify(self, task_id: str, step: PlanStep, run: RunInfo, folder: Path, base: str,
+                      judge_tests: bool) -> tuple[bool, str, str | None, str | None, list[str]]:
+        """After the agent says done: free checks, then the step's check command.
+        (passed?, why not, evidence, how it was checked, warnings)."""
+        free = await verify.free_checks(folder, base, step.type, step.files)
+        if free.problems:
+            return False, "; ".join(free.problems), None, None, free.warnings
+        check_passed = None
+        if step.check:
+            self._mut(task_id, lambda t: setattr(t.execution, "message", f"Checking “{step.title}”: {step.check}"))
+            code, output = await verify.run_check(step.check, folder)
+            if code != 0:
+                return (False, f"its check command failed ({step.check}, exit code {code}):\n{output}",
+                        None, None, free.warnings)
+            check_passed = True
+        tests_passed = run.metrics.tests_passed if judge_tests and run.metrics else None
+        level = verify.evidence(check_passed=check_passed, tests_passed=tests_passed, tests_changed=free.tests_changed)
+        detail = {"verified": f"check passed: {step.check}" if check_passed else "tests passed, with new or changed tests",
+                  "tests": "the tests passed",
+                  "self": "only the agent's word: no check command or tests ran"}[level]
+        return True, "", level, detail, free.warnings
+
     def _remember(self, task: BrainTask, sid: str, notes: list[str], folder: Path) -> None:
         for text in notes:
             self.memory.add(workspace_id=task.workspace_id, task_id=task.id, text=text, files=[], folder=folder)
 
-    def _learn(self, task: BrainTask, step: PlanStep, a: StepAssignment, run: RunInfo, ok: bool, attempt: int) -> None:
+    def _learn(self, task: BrainTask, step: PlanStep, a: StepAssignment, run: RunInfo, ok: bool, attempt: int,
+               evidence: str | None = None) -> None:
         r = run.result
         learning.record(self.db, workspace_id=task.workspace_id, task_id=task.id, step_type=step.type,
                         difficulty=step.difficulty, agent_id=a.agent_id, model=a.model, tier=self._tier(a),
-                        mode=task.mode, passed=ok, attempt=attempt,
+                        mode=task.mode, passed=ok, attempt=attempt, evidence=evidence,
                         input_tokens=r.input_tokens if r else None, output_tokens=r.output_tokens if r else None,
                         cost_usd=r.cost_usd if r else None, duration_ms=r.duration_ms if r else None)
 
@@ -546,7 +593,15 @@ class BrainRunner:
         # the combined result must still pass the tests
         task = self.brain.get(task_id)
         if task.test_command and task.execution.baseline_tests is not False:
-            return await self._tests_or_fix(task_id, "after combining the steps")
+            ok = await self._tests_or_fix(task_id, "after combining the steps")
+            if ok and self.brain.get(task_id).execution.final_tests:
+                def upgrade(t: BrainTask) -> None:   # the steps ran without tests; together they pass them
+                    for sid in ids:
+                        prog = t.execution.steps.get(sid)
+                        if prog and prog.state == "passed" and prog.evidence == "self":
+                            prog.evidence, prog.evidence_detail = "tests", "the tests passed after combining the steps"
+                self._mut(task_id, upgrade)
+            return ok
         return True
 
     async def _has_own_work(self, task: BrainTask, sid: str) -> bool:
@@ -758,8 +813,11 @@ class BrainRunner:
             who = f" ({prog.agent_id}): {prog.message}" if prog and prog.state == "passed" and prog.message else ""
             lines.append(f"{n}. [{mark}] {s.title}{who}")
         lines += ["", f"Your step: {step.title}", f"What to do: {step.brief}", f"Done when: {step.done_when}"]
+        if step.check:
+            lines.append(f"After you finish, AI-Hub runs this check; it must exit with 0: {step.check}")
         if step.files:
-            lines.append(f"Files you'll likely change: {', '.join(step.files)}")
+            new = f" (new: {', '.join(step.new_files)})" if step.new_files else ""
+            lines.append(f"Files you'll likely change: {', '.join(step.files)}{new}")
         if parallel:
             others = [self._step(task, s) for s in self._wave_of(task, step.id) if s != step.id]
             if others:
@@ -772,9 +830,10 @@ class BrainRunner:
                                    folder=folder, files=step.files, limit=5)
         if notes:
             lines += ["", "What earlier steps and past tasks learned (project memory):", format_notes(notes)]
-        lines += ["", "Tools: if you have the aihub_memory tools, use find_code (where things are defined and used) "
-                      "and search_notes before exploring the repo yourself, and add_note for anything later steps "
-                      "should know.",
+        lines += ["", "Tools: if you have the aihub_memory tools, use them before exploring the repo yourself: "
+                      "related (the files, routes and tests connected to a feature, e.g. \"login\"), impact (what "
+                      "depends on a file), tests_for (the tests of a file), find_code (where a name is defined, used "
+                      "and called) and search_notes; add_note for anything later steps should know.",
                   "Don't commit and don't run git push: AI-Hub handles git.", "", self._report_rules()]
         return "\n".join(lines)
 

@@ -330,7 +330,8 @@ function BrainLearningPanel() {
         <h3 className="text-base font-semibold">Brain: what it learned</h3>
         <p className="mt-1 text-sm text-zinc-400">
           Every step's result is saved. Once a smaller model reliably passes a kind of step, the Brain uses it (cheaper);
-          if a model keeps failing one, it picks a bigger one.
+          if a model keeps failing one, it picks a bigger one. Only passes with real evidence count (a check command or
+          the tests passed); a pass on the agent's word alone is listed but not counted.
         </p>
       </div>
       {data.stats.length === 0 ? (
@@ -351,9 +352,18 @@ function BrainLearningPanel() {
                   <td className="px-3 py-2">{s.difficulty} {s.step_type}</td>
                   <td className="px-3 py-2 text-zinc-400">{s.tier}</td>
                   <td className="px-3 py-2">
-                    <span className={s.passed / s.total >= 0.85 ? "text-emerald-300" : s.passed / s.total < 0.6 ? "text-red-300" : ""}>
-                      {s.passed} of {s.total}
-                    </span>
+                    {s.total > 0 ? (
+                      <span className={s.passed / s.total >= 0.85 ? "text-emerald-300" : s.passed / s.total < 0.6 ? "text-red-300" : ""}>
+                        {s.passed} of {s.total}
+                      </span>
+                    ) : (
+                      <span className="text-zinc-500">nothing checked yet</span>
+                    )}
+                    {(s.unverified ?? 0) > 0 && (
+                      <span className="ml-2 text-xs text-zinc-500" title="Passed on the agent's word only: not counted">
+                        +{s.unverified} unchecked
+                      </span>
+                    )}
                   </td>
                 </tr>
               ))}

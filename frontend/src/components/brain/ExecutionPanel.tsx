@@ -6,7 +6,7 @@
 
 import { lazy, Suspense, useEffect, useState } from "react";
 import { api, errorText } from "../../api/client";
-import type { AgentStatus, BrainAction, BrainTask, MemoryNote, StepProgress } from "../../api/types";
+import type { AgentStatus, BrainAction, BrainTask, Evidence, MemoryNote, StepProgress } from "../../api/types";
 import { timeAgo } from "../../lib/events";
 import { agentColor } from "../../lib/theme";
 
@@ -51,6 +51,21 @@ export function Rich({ text }: { text: string }) {
         );
       })}
     </>
+  );
+}
+
+const EVIDENCE: Record<Evidence, { label: string; color: string }> = {
+  verified: { label: "✓ verified", color: "#4ade9b" },
+  tests: { label: "tests passed", color: "#7dd3fc" },
+  self: { label: "agent's word only", color: "#a1a1aa" },
+};
+
+function EvidenceBadge({ evidence, detail }: { evidence: Evidence; detail?: string | null }) {
+  const e = EVIDENCE[evidence];
+  return (
+    <span className="badge" title={detail ?? undefined} style={{ color: e.color, borderColor: e.color }}>
+      {e.label}
+    </span>
   );
 }
 
@@ -271,6 +286,7 @@ export function ExecutionPanel({ task, agents, onUpdate, onOpenRun }: Props) {
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                         <span className="font-semibold text-zinc-100">{titleOf(id)}</span>
                         <span className="step-state text-xs" data-state={state}>{STATE_TEXT[state]}</span>
+                        {p?.state === "passed" && p.evidence && <EvidenceBadge evidence={p.evidence} detail={p.evidence_detail} />}
                         {p?.stepped_up && <span className="badge">stepped up</span>}
                         {p && p.attempts > 1 && <span className="badge">{p.attempts} tries</span>}
                       </div>
@@ -281,6 +297,12 @@ export function ExecutionPanel({ task, agents, onUpdate, onOpenRun }: Props) {
                         <span>{modelLabel(agentId, model)}</span>
                         {effort && <span className="text-zinc-500">{effort} effort</span>}
                       </div>
+                      {step?.check && state !== "passed" && (
+                        <p className="mt-1 truncate font-mono text-[11px] text-zinc-500" title={step.check}>check: {step.check}</p>
+                      )}
+                      {p?.state === "passed" && (p.warnings?.length ?? 0) > 0 && (
+                        <p className="mt-1 text-xs text-amber-300/90">⚠ {p.warnings!.join(" · ")}</p>
+                      )}
                       {p?.message && state !== "running" && (
                         <p className={`mt-2 text-sm text-zinc-300 ${long && !open[id] ? "line-clamp-3" : ""}`}>
                           <Rich text={p.message} />
