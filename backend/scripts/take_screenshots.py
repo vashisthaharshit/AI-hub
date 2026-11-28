@@ -16,7 +16,11 @@ Options:
     --task       text from the start of the Brain task to show (default: the
                  newest task whose plan ran with Antigravity, else the newest that ran)
     --out        output folder (default docs/images next to this repo's README)
-    --only       comma-separated subset: home,new-task,brain-plan,run
+    --app        app name for the Apps picture (default: the first app)
+    --only       comma-separated subset: home,new-task,switch-agent,brain-plan,run,apps
+
+switch-agent needs a Manual chat in that workspace where you switched agents
+mid-run (send a follow-up with another agent picked); without one it's skipped.
 """
 
 import argparse
@@ -30,7 +34,7 @@ except ImportError:
     sys.exit("Playwright isn't installed. Run:  pip install playwright")
 
 REPO = Path(__file__).resolve().parents[2]
-SHOTS = ("home", "new-task", "brain-plan", "run")
+SHOTS = ("home", "new-task", "switch-agent", "brain-plan", "run", "apps")
 
 
 def launch(p):
@@ -70,11 +74,37 @@ def pick_task(page: Page, wanted: str | None) -> dict:
     return next((t for t in ran if has_antigravity(t)), ran[0])
 
 
+FIND_SWITCHED_RUN = """async (workspaceName) => {
+  const spaces = await (await fetch('/api/workspaces')).json();
+  const ws = spaces.find((w) => w.name === workspaceName) ?? spaces[0];
+  if (!ws) return null;
+  const runs = await (await fetch(`/api/runs?workspace_id=${ws.id}`)).json();
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  for (const run of runs.slice(0, 30)) {
+    const switched = await new Promise((done) => {
+      const socket = new WebSocket(`${proto}://${location.host}/ws/runs/${run.id}?after=0`);
+      const finish = (value) => { try { socket.close(); } catch {} done(value); };
+      socket.onmessage = (m) => {
+        try {
+          const e = JSON.parse(m.data);
+          if (e.kind === 'user_message' && e.data && e.data.switched_from) finish(true);
+        } catch {}
+      };
+      socket.onerror = () => finish(false);
+      setTimeout(() => finish(false), 1500);
+    });
+    if (switched) return { id: run.id, prompt: run.prompt };
+  }
+  return null;
+}"""
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--url", default="http://127.0.0.1:8000")
     ap.add_argument("--workspace")
     ap.add_argument("--task")
+    ap.add_argument("--app")
     ap.add_argument("--out", type=Path, default=REPO / "docs" / "images")
     ap.add_argument("--only", default=",".join(SHOTS))
     args = ap.parse_args()
@@ -103,6 +133,20 @@ def main() -> None:
         settle(page)
         if "new-task" in only:
             snap(page, args.out, "new-task")
+
+        if "switch-agent" in only:
+            found = page.evaluate(FIND_SWITCHED_RUN, args.workspace or "")
+            if not found:
+                print("  skipped switch-agent: no Manual chat in this workspace where agents were switched")
+            else:
+                page.locator(".chat-item").filter(has_text=found["prompt"].split("\n")[0][:40]).first.click()
+                page.wait_for_selector(".run-feed")
+                settle(page, 2500)
+                # the moment of the switch in the middle of the picture
+                page.get_by_text("new session").first.evaluate("e => e.scrollIntoView({block: 'center'})")
+                page.wait_for_timeout(300)
+                page.mouse.move(5, 660)
+                snap(page, args.out, "switch-agent")
 
         if only & {"brain-plan", "run"}:
             task = pick_task(page, args.task)
@@ -148,6 +192,26 @@ def main() -> None:
                 settle(page, 2500)
                 page.mouse.move(5, 660)
                 snap(page, args.out, "run")
+
+        if "apps" in only:
+            page.goto(args.url)
+            settle(page, 1500)
+            page.locator("button").filter(has=page.locator("span.font-display", has_text="Apps")).first.click()
+            settle(page, 800)
+            apps = page.locator(".sidebar button:not(.new-task-button)")
+            if args.app:
+                apps = apps.filter(has_text=args.app)
+            if apps.count() == 0:
+                print("  skipped apps: no connected app" + (f" named {args.app!r}" if args.app else ""))
+            else:
+                apps.first.click()
+                settle(page, 1500)
+                commands_tab = page.get_by_role("button", name="Commands", exact=True)
+                if commands_tab.count():
+                    commands_tab.first.click()
+                    settle(page, 1000)
+                page.mouse.move(5, 660)
+                snap(page, args.out, "apps")
 
         browser.close()
     print("Done. Check the pictures, then commit docs/images.")
