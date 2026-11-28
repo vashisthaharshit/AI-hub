@@ -38,7 +38,7 @@ export function Home({ agents, refreshKey, onOpen, onOpenApps }: Props) {
           </h1>
           <p className="enter" style={delay(1)}>
             {firstTime
-              ? "Each product gets a workspace. Inside it you can chat with one agent (Manual), or describe a bigger job and let the Brain split it across Claude Code and Codex."
+              ? "Each product gets a workspace. Inside it you can chat with one agent (Manual), or describe a bigger job and let the Brain split it across Claude Code, Codex and Antigravity."
               : "Pick a workspace to continue, or start a new one for another product."}
           </p>
           <div className="enter mt-5 flex flex-wrap items-center gap-2" style={delay(2)}>
@@ -52,7 +52,7 @@ export function Home({ agents, refreshKey, onOpen, onOpenApps }: Props) {
             ) : (
               <span className="agent-pill text-amber-300">
                 <span className="live-dot" style={{ ["--dot" as string]: "#f2b25a" }} />
-                No agent signed in yet: install Claude Code or Codex
+                No agent signed in yet: install Claude Code, Codex or Antigravity
               </span>
             )}
           </div>

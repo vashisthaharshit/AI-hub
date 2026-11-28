@@ -124,7 +124,7 @@ button:not(:disabled), summary { cursor: pointer; }
   border-radius: .65rem;
   background:
     radial-gradient(circle at 30% 25%, #ffffff40, transparent 45%),
-    conic-gradient(from 210deg, var(--color-claude), var(--color-brain), var(--color-codex), var(--color-claude));
+    conic-gradient(from 210deg, var(--color-claude), var(--color-brain), var(--color-codex), var(--color-antigravity), var(--color-claude));
   box-shadow: 0 0 0 1px #ffffff1f inset, 0 6px 20px -6px #8e9bff88;
 }
 .brand-glyph svg { width: 1.05rem; height: 1.05rem; color: #0d1120; }

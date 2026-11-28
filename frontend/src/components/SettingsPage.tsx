@@ -16,7 +16,7 @@ import { ModelPicker } from "./ModelSelect";
 
 const PROVIDERS: { id: SummaryProvider; title: string; text: string }[] = [
   { id: "off", title: "Off (template only)", text: "No LLM. The new agent gets a structured list of what happened. Free and instant." },
-  { id: "agent", title: "One of my agents", text: "Your own Claude Code or Codex writes the summary. Uses that agent's plan; no key needed." },
+  { id: "agent", title: "One of my agents", text: "Your own Claude Code, Codex or Antigravity writes the summary. Uses that agent's plan; no key needed." },
   { id: "groq", title: "Groq (my own key)", text: "Fast open models. Get a key at console.groq.com." },
   { id: "openrouter", title: "OpenRouter (my own key)", text: "Many models, some free. Get a key at openrouter.ai." },
 ];

@@ -84,7 +84,7 @@ export function NewTaskForm({ workspace, agents, onCreated, onWorkspaceChanged }
         <div className="task-fields">
           {usable.length === 0 ? (
             <p className="rounded-lg bg-amber-500/10 px-3 py-2.5 text-sm text-amber-300">
-              No agent is ready. Install Claude Code or Codex and sign in, then click your agents in the top bar and press Re-check.
+              No agent is ready. Install Claude Code, Codex or Antigravity and sign in, then click your agents in the top bar and press Re-check.
             </p>
           ) : (
             <fieldset className="space-y-2">

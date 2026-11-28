@@ -61,7 +61,7 @@ export function BrainNewTask({ workspace, onCreated }: Props) {
       <header className="task-intro rise">
         <h2>Describe the job. The Brain works out the rest.</h2>
         <p>
-          Small jobs go straight to one agent. Bigger ones are split into steps for Claude Code and Codex, some running
+          Small jobs go straight to one agent. Bigger ones are split into steps for your agents (Claude Code, Codex, Antigravity), some running
           at the same time. You see and can change the plan before anything runs.
         </p>
       </header>

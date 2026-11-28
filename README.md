@@ -4,7 +4,7 @@
 
 ### One home for your AI coding agents, with a brain on top.
 
-Run **Claude Code** and **Codex** on your own products from one clean interface.
+Run **Claude Code**, **Codex** and **Antigravity** on your own products from one clean interface.
 Chat with one agent yourself, or describe a bigger job and let the **Brain** plan it and pick the right agent and model for every step.
 
 <p>
@@ -66,7 +66,7 @@ enough and strong where it matters.
 <td valign="top">
 
 ### 🤖 Manual mode
-- Chat with **Claude Code** or **Codex**, with your **real model list** and **effort levels**
+- Chat with **Claude Code**, **Codex** or **Antigravity**, with your **real model list** and **effort levels**
 - **Switch model or agent mid-task**; the new agent gets a **handoff** summary
 - **Plan, usage limits and credits** for each agent
 
@@ -116,7 +116,7 @@ enough and strong where it matters.
 | 🐍 **Python 3.10+** | `python --version` |
 | 🟢 **Node.js 20+** | `node --version` |
 | 🌿 **git** | `git --version` |
-| 🤖 **At least one agent, signed in** | [Claude Code](https://code.claude.com/docs) (`claude auth login`) and/or [Codex CLI](https://github.com/openai/codex) (`codex login`) |
+| 🤖 **At least one agent, signed in** | [Claude Code](https://code.claude.com/docs) (`claude auth login`) and/or [Codex CLI](https://github.com/openai/codex) (`codex login`) and/or [Antigravity CLI](https://antigravity.google/product/antigravity-cli) (run `agy` once to sign in) |
 
 ### 2. Install (once)
 
@@ -189,7 +189,7 @@ flowchart LR
   | **Balanced** (default) | small model | medium model | strong model |
   | **Best** | medium model | strong model | strongest model, high effort |
 
-  It avoids agents that are close to their usage limit, spreads parallel steps across Claude Code and Codex, and
+  It avoids agents that are close to their usage limit, spreads parallel steps across your agents, and
   gives the review to a different agent from the one that wrote the code. You can change any choice.
 
 **Running a plan.** Everything happens on a copy (branch `aihub/brain-<task>`); your folder isn't touched.
@@ -221,6 +221,7 @@ flowchart LR
     RM --> AD["Agent adapters"]
     AD --> CC["Claude Code<br/>claude -p --output-format stream-json"]
     AD --> CX["Codex<br/>codex exec --json"]
+    AD --> AG["Antigravity<br/>agy -p --output-format stream-json"]
     RM --> WT["🌿 git worktree<br/>per run"]
     RM --> DB[("🗄️ SQLite<br/>workspaces, runs, every event")]
     RM --> CK["✅ Checks<br/>tests, lines changed"]
@@ -295,7 +296,7 @@ never in AI-Hub's database, files or this repo, and the UI never shows them agai
 |---|:-:|:-:|:-:|:-:|---|
 | **Claude Code** | ✅ | ✅ | ✅ | ✅ | Plan, 5-hour and weekly windows |
 | **Codex CLI** | ✅ | ✅ | ✅ | runs in its sandbox | Plan, usage %, credits |
-| Antigravity CLI | 🔜 | | | | |
+| **Antigravity CLI** | ✅ | ✅ | ✅ | auto-approves inside its worktree, `--sandbox` | Not reported (agy shows quota only in its own `/usage` screen) |
 
 Adding an agent = one adapter file in [`backend/aihub/agents/`](backend/aihub/agents). See [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -311,7 +312,8 @@ Adding an agent = one adapter file in [`backend/aihub/agents/`](backend/aihub/ag
 - [x] **Brain: step up on failure.** A failed step is retried once with a stronger model, then you decide
 - [x] **Project memory.** Agents look things up (notes, where code lives) instead of re-exploring the repo
 - [x] **Learning from history.** The router learns which model sizes pass which kinds of steps
-- [ ] **More agents.** Antigravity CLI
+- [x] **Antigravity CLI.** A third agent, in Manual and in the Brain (router sizes, project memory)
+- [ ] **More agents.** OpenCode and other CLI agents
 - [ ] **One-click installer.** No cloning or terminal needed
 
 ## 🧑‍💻 Development
