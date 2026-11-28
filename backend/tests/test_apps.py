@@ -88,7 +88,7 @@ class TestManifest:
     def test_tier_agents_and_context(self, job_repo):
         m = build_manifest(job_repo, which=fake_which(set()))
         assert m.tier == 1
-        assert m.agents == ["claude", "codex"]
+        assert m.agents == ["claude", "codex", "antigravity"]
         assert m.primary_agent == "claude"
         assert m.context_files == ["CLAUDE.md", "AGENTS.md", "SETUP.md", "README.md"]
         assert m.summary == "The job search that runs on your machine. Evaluate postings, tailor CVs & write cover letters."

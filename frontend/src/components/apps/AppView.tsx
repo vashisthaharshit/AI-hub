@@ -7,7 +7,9 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api, errorText } from "../../api/client";
-import type { AppInfo, AppPermissions, RunInfo, SetupView } from "../../api/types";
+import type { AgentStatus, AppInfo, AppPermissions, RunInfo, SetupView } from "../../api/types";
+import { isUsable } from "../../hooks/useAgents";
+import { agentColor } from "../../lib/theme";
 import { StatusBadge } from "../StatusBadge";
 import { AppRunPanel } from "./AppRunPanel";
 import { CommandCard } from "./CommandCard";
@@ -17,7 +19,8 @@ import { ToolsPanel } from "./ToolsPanel";
 import { UpdatePanel } from "./UpdatePanel";
 import { useGuide } from "./useGuide";
 
-const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex" };
+const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" };
+const AGENT_IDS: Record<string, string> = { claude: "claude-code", codex: "codex", antigravity: "antigravity" }; // manifest name -> agent id
 
 type Tab = "guide" | "commands" | "activity" | "setup";
 const TABS: { id: Tab; label: string }[] = [
@@ -29,11 +32,12 @@ const TABS: { id: Tab; label: string }[] = [
 
 interface Props {
   appId: string;
+  agents: AgentStatus[];
   onChanged: () => void; // refresh the sidebar list
   onRemoved: () => void;
 }
 
-export function AppView({ appId, onChanged, onRemoved }: Props) {
+export function AppView({ appId, agents, onChanged, onRemoved }: Props) {
   const [app, setApp] = useState<AppInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"rescan" | "remove" | null>(null);
@@ -44,6 +48,7 @@ export function AppView({ appId, onChanged, onRemoved }: Props) {
   const [runs, setRuns] = useState<RunInfo[]>([]);
   const [selectedRun, setSelectedRun] = useState<string | null>(null);
   const [runsVersion, setRunsVersion] = useState(0);
+  const [runWith, setRunWith] = useState(""); // "" = the agent each command was made for
   const refreshRuns = useCallback(() => setRunsVersion((v) => v + 1), []);
 
   useEffect(() => {
@@ -59,7 +64,7 @@ export function AppView({ appId, onChanged, onRemoved }: Props) {
   const runBusy = runs.some((r) => r.state === "running" || r.state === "pending"); // one run at a time
 
   async function startRun(body: { command?: string; values?: Record<string, string>; message?: string }) {
-    const run = await api.runApp(appId, body);
+    const run = await api.runApp(appId, { ...body, agent_id: runWith || null });
     setSelectedRun(run.id);
     setTab("activity");
     refreshRuns();
@@ -119,7 +124,7 @@ export function AppView({ appId, onChanged, onRemoved }: Props) {
         <h2>{m.name}</h2>
         {m.summary && <p>{m.summary}</p>}
         {m.agents.length > 0 && (
-          <div className="mt-3 flex flex-wrap gap-2 text-xs">
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
             {m.agents.map((a) => (
               <span key={a} className="rounded-full border border-zinc-700 px-2.5 py-0.5 text-zinc-300">
                 {a === m.primary_agent ? "Built for " : "Also works with "}
@@ -127,6 +132,32 @@ export function AppView({ appId, onChanged, onRemoved }: Props) {
               </span>
             ))}
           </div>
+        )}
+        {m.tier !== 3 && agents.filter(isUsable).length > 1 && (
+          <label className="mt-3 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+            Run with
+            <select
+              value={runWith}
+              onChange={(e) => setRunWith(e.target.value)}
+              className="rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-sm text-zinc-100"
+              style={{ boxShadow: runWith ? `inset 3px 0 0 ${agentColor(runWith)}` : undefined }}
+              title="Which agent runs this app's commands and your questions"
+            >
+              <option value="">The agent each command was made for</option>
+              {agents.filter(isUsable).map((a) => {
+                // Orders and payments need an agent that stops to ask first.
+                const blocked = m.setup.always_ask.length > 0 && !a.supports_supervised;
+                return (
+                  <option key={a.id} value={a.id} disabled={blocked}>
+                    {a.name}{blocked ? " (can't ask before orders)" : ""}
+                  </option>
+                );
+              })}
+            </select>
+            {runWith && m.agents.length > 0 && !m.agents.includes(Object.keys(AGENT_IDS).find((k) => AGENT_IDS[k] === runWith) ?? "") && (
+              <span className="text-zinc-500">It gets each command's instructions, since this repo wasn't made for it.</span>
+            )}
+          </label>
         )}
       </div>
 
@@ -202,7 +233,7 @@ export function AppView({ appId, onChanged, onRemoved }: Props) {
         <section>
           <p className="mb-3 text-xs text-zinc-500">
             Each card runs one of the repo's commands with{" "}
-            {new Set(m.commands.map((c) => c.agent)).size > 1
+            {runWith ? agents.find((a) => a.id === runWith)?.name ?? runWith : new Set(m.commands.map((c) => c.agent)).size > 1
               ? "the agent it was made for (marked on Codex cards)"
               : AGENT_NAMES[m.commands[0]?.agent ?? m.primary_agent ?? ""] ?? "the agent"}
             , in this app's folder. You'll see what it does in the Activity tab.

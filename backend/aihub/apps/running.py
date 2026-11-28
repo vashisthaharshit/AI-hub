@@ -5,6 +5,8 @@ and what came out.
                    Claude Code: "/apply https://..." (its own slash command,
                    plugin ones as /<plugin>:<skill>)
                    Codex: its own skills (.agents/skills) as "$skill ...";
+                   Antigravity: reads the same .agents/skills folder, so it
+                   is told to use that skill by name;
                    for Claude-format commands it gets the command file's
                    instructions with $ARGUMENTS filled in (and the other way
                    round for a Codex skill run with Claude Code)
@@ -28,7 +30,7 @@ from aihub.apps.guide import fill_argument
 from aihub.apps.manifest import parse_frontmatter
 from aihub.models import AppCommand, AppInfo, CommandForm
 
-AGENT_IDS = {"claude": "claude-code", "codex": "codex"}  # manifest name -> registry id
+AGENT_IDS = {"claude": "claude-code", "codex": "codex", "antigravity": "antigravity"}  # manifest name -> registry id
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".mcpb-cache", ".pytest_cache"}
 MAX_FILES = 20_000
 MAX_LISTED = 50
@@ -67,10 +69,17 @@ def build_prompt(app: AppInfo, command: AppCommand, form: CommandForm | None, va
     argument = fill_argument(form.argument, answers) if form else str(answers.get("value") or "").strip()
     if agent == "claude-code" and command.agent == "claude":
         return f"{command.invoke or '/' + command.name} {argument}".strip()
-    if agent == "codex" and command.from_skill and any(
-            s.agent == "codex" and s.name == command.name for s in app.manifest.skills):
+    agents_skill = command.from_skill and any(
+        s.agent == "codex" and s.name == command.name for s in app.manifest.skills)
+    if agent == "codex" and agents_skill:
         # Codex finds the repo's skills in .agents/skills; `$name` starts one.
         return f"${command.name} {argument}".strip()
+    if agent == "antigravity" and agents_skill:
+        # Antigravity reads the same folder and picks a skill up when the prompt names it
+        # (its /name shortcut is for the interactive screen, so we ask in words).
+        source = next(s.source for s in app.manifest.skills if s.agent == "codex" and s.name == command.name)
+        ask = f"Use the `{command.name}` skill ({source})"
+        return f"{ask} with: {argument}" if argument else f"{ask}."
 
     # The other agent: the command's own instructions, with its placeholders filled in.
     try:
@@ -80,7 +89,7 @@ def build_prompt(app: AppInfo, command: AppCommand, form: CommandForm | None, va
     words = argument.split()
     body = body.replace("$ARGUMENTS", argument)
     body = re.sub(r"\$([1-9])\b", lambda m: words[int(m.group(1)) - 1] if int(m.group(1)) <= len(words) else "", body)
-    written_for = "Codex" if command.agent == "codex" else "Claude Code"
+    written_for = {"codex": "Codex", "antigravity": "Antigravity"}.get(command.agent, "Claude Code")
     return (f"Follow these instructions. They are this repo's `{command.name}` command "
             f"(written for {written_for}; adapt any {written_for}-only steps).\n\n{body.strip()}")
 

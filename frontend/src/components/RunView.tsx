@@ -173,7 +173,9 @@ export function RunView({ runId, agents, onChanged, onDeleted, onBack, backLabel
         <>
           <div ref={scroller} className="run-scroll">
             <div className="run-feed">
-              {items.length === 0 && <Working name={agentNames[run?.agent_id ?? ""] ?? "The agent"} text="is starting" />}
+              {items.length === 0 && (isRunning
+                ? <Working name={agentNames[run?.agent_id ?? ""] ?? "The agent"} text="is starting" />
+                : <p className="text-sm text-zinc-500">{status === "connecting" ? "Loading the activity..." : "No activity was recorded for this run."}</p>)}
               {items.map((item) => (
                 <ActivityItem
                   key={item.seq}

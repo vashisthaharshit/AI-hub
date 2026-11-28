@@ -491,6 +491,9 @@ def build_manifest(repo: Path, which: Callable[[str], str | None] | None = None)
         agents.append("claude")
     if (repo / "AGENTS.md").is_file() or (repo / ".agents" / "skills").is_dir():
         agents.append("codex")
+    # Antigravity reads .agents/skills too, and has its own plugin folders.
+    if any((repo / p).is_dir() for p in (".agents/skills", ".agents/plugins", ".antigravity-plugin")):
+        agents.append("antigravity")
 
     if commands:
         # Slash commands are Claude Code's format; a repo whose buttons are all

@@ -113,4 +113,6 @@ That's it: the Agents panel, model pickers, runs, follow-ups and agent switching
 
 - Keep PRs focused; describe what changed and why.
 - `pytest` and `npm run typecheck` must pass.
-- For UI changes, add a screenshot.
+- For UI changes, add a screenshot. To refresh the README pictures in `docs/images/` from your running AI-Hub
+  (2x, same size as the existing ones, using your own Edge or Chrome):
+  `pip install playwright` then `python backend/scripts/take_screenshots.py --workspace <name>`.

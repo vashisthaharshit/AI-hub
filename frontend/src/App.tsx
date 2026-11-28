@@ -168,6 +168,7 @@ export default function App() {
             <AppView
               key={appsPage.id}
               appId={appsPage.id}
+              agents={agents.agents}
               onChanged={refreshApps}
               onRemoved={() => { refreshApps(); setAppsPage({ kind: "connect" }); }}
             />

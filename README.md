@@ -24,7 +24,7 @@ Chat with one agent yourself, or describe a bigger job and let the **Brain** pla
 
 <br>
 
-<img src="docs/images/home.png" alt="AI-Hub home: pick a workspace; the Brain plans the work and Claude Code and Codex do it" width="900">
+<img src="docs/images/home.png" alt="AI-Hub home: pick a workspace; the Brain plans the work and Claude Code, Codex and Antigravity do it" width="900">
 
 </div>
 
@@ -77,6 +77,7 @@ enough and strong where it matters.
 - Connect a **GitHub repo made for AI agents** (a job search helper, a trading assistant…) and use it through **buttons and simple forms**
 - AI-Hub checks and installs the tools it needs, asks for its keys, and **always asks before money moves**
 - **Update** an app with a backup first
+- Run its commands with **any of your agents**: Antigravity uses Codex-style skills (`.agents/skills`) directly, other commands are passed along as instructions
 
 </td>
 </tr>

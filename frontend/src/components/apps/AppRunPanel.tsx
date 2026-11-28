@@ -10,7 +10,7 @@ import { groupEvents, pendingApprovals } from "../../lib/events";
 import { ActivityItem } from "../ActivityItem";
 import { StatusBadge } from "../StatusBadge";
 
-const AGENT_NAMES: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex" };
+const AGENT_NAMES: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", antigravity: "Antigravity" };
 
 interface Props {
   appId: string;
