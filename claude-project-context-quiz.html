@@ -1,0 +1,171 @@
+<div id="claude-project-context-quiz">
+  <form>
+    <div class="questions"></div>
+    <div class="viz-row">
+      <button class="btn btn-primary" type="submit" disabled>Submit</button>
+      <span class="progress-text" aria-live="polite"></span>
+    </div>
+  </form>
+  <div class="results" aria-live="polite"></div>
+</div>
+<style>
+  #claude-project-context-quiz fieldset {
+    border: 0;
+    padding: 0;
+    margin: 0 0 1em;
+    min-inline-size: 0;
+  }
+  #claude-project-context-quiz legend { font-weight: 500; margin-bottom: .35em; }
+  #claude-project-context-quiz .results:not(:empty) { margin-top: 1em; }
+</style>
+<script>
+(() => {
+  const questions = [
+  [
+    "Where should the team put a test command that applies across the repository?",
+    [
+      "A PostToolUse hook",
+      "The root CLAUDE.md",
+      "A path-scoped SQL rule",
+      "A custom subagent"
+    ],
+    1,
+    "CLAUDE.md carries project-wide guidance into new sessions."
+  ],
+  [
+    "What should you do after /init generates a starter file?",
+    [
+      "Review it and keep the instructions that affect your project",
+      "Add all project documentation to it",
+      "Delete every test command",
+      "Convert it into a hook"
+    ],
+    0,
+    "The generated file is a starting point. Review its commands and conventions before relying on it."
+  ],
+  [
+    "A rule is stored in .claude/rules/database/ and has no paths field. When does it load?",
+    [
+      "Only when a SQL file is opened",
+      "Only when the database starts",
+      "At session start",
+      "Only after a database tool runs"
+    ],
+    2,
+    "The directory organizes the file. The paths field is what limits when the rule loads."
+  ],
+  [
+    "Which hook can block an edit before it reaches a protected file?",
+    [
+      "PostToolUse",
+      "SessionEnd",
+      "Stop",
+      "PreToolUse"
+    ],
+    3,
+    "PreToolUse runs before the tool executes. A command hook can exit with code 2 and explain the block on stderr."
+  ],
+  [
+    "Which hook fits running a formatter after an edit completes?",
+    [
+      "PostToolUse",
+      "PreToolUse",
+      "UserPromptSubmit",
+      "SessionStart"
+    ],
+    0,
+    "PostToolUse runs after the tool completes, so it fits follow-up work such as formatting."
+  ],
+  [
+    "Which hook fits checking a prompt before Claude processes it?",
+    [
+      "SessionEnd",
+      "Notification",
+      "UserPromptSubmit",
+      "PostToolUse"
+    ],
+    2,
+    "UserPromptSubmit runs when a user submits a prompt, before the model processes it."
+  ],
+  [
+    "According to the study material, which built-in subagent loads both CLAUDE.md and git status?",
+    [
+      "Explore",
+      "General-purpose",
+      "Plan",
+      "All three"
+    ],
+    1,
+    "The course describes the general-purpose subagent as loading both. Explore and Plan use a lighter startup context."
+  ],
+  [
+    "How do you preload a Skill for a custom subagent?",
+    [
+      "Add the Skill name to the directory name",
+      "Run /init after creating the agent",
+      "Mention it in an unrelated rules file",
+      "List the Skill in the agent’s frontmatter"
+    ],
+    3,
+    "A custom subagent needs its required Skills listed explicitly in its configuration."
+  ]
+];
+  const root = document.getElementById("claude-project-context-quiz");
+  const form = root.querySelector("form");
+  const submit = form.querySelector("button");
+  const progress = form.querySelector(".progress-text");
+  const results = root.querySelector(".results");
+  const fields = questions.map(([question, options], index) => {
+    const field = document.createElement("fieldset");
+    const legend = document.createElement("legend");
+    legend.textContent = `Q${index + 1}. ${question}`;
+    field.append(legend);
+    options.forEach((option, choice) => {
+      const label = document.createElement("label");
+      label.className = "form-check";
+      const radio = document.createElement("input");
+      radio.className = "form-check-input";
+      radio.type = "radio";
+      radio.name = `question-${index}`;
+      radio.value = String(choice);
+      radio.required = true;
+      const caption = document.createElement("span");
+      caption.className = "form-check-label";
+      caption.textContent = option;
+      label.append(radio, caption);
+      field.append(label);
+    });
+    form.querySelector(".questions").append(field);
+    return field;
+  });
+  const readChoices = () => fields.map(field => field.querySelector("input:checked"));
+  function updateProgress() {
+    const count = readChoices().filter(Boolean).length;
+    progress.textContent = `${count} of ${questions.length} answered`;
+    submit.disabled = count !== questions.length;
+  }
+  form.addEventListener("change", updateProgress);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const choices = readChoices();
+    if (submit.disabled || choices.some(choice => !choice)) return;
+    const score = choices.filter((choice, index) => Number(choice.value) === questions[index][2]).length;
+    const heading = document.createElement("h3");
+    heading.textContent = `Score: ${score}/${questions.length}`;
+    const review = document.createElement("ol");
+    questions.forEach(([, options, answer, explanation], index) => {
+      const item = document.createElement("li");
+      const choice = Number(choices[index].value);
+      item.textContent = choice === answer
+        ? `Correct. ${explanation}`
+        : `You chose “${options[choice]}.” Correct answer: “${options[answer]}.” ${explanation}`;
+      review.append(item);
+    });
+    results.replaceChildren(heading, review);
+    fields.forEach(field => { field.disabled = true; });
+    submit.disabled = true;
+  });
+  updateProgress();
+})();
+</script>
+

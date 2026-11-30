@@ -561,6 +561,28 @@ export interface BrainExecution {
 
 export type BrainAction = "continue" | "retry" | "skip" | "stop";
 
+export type KnowledgeNodeKind = "file" | "test" | "symbol" | "route";
+export type KnowledgeEdgeKind = "imports" | "defines" | "calls" | "handles" | "requests" | "tested by";
+
+export interface KnowledgeNode {
+  id: string;
+  label: string;
+  kind: KnowledgeNodeKind;
+  path: string;
+}
+
+export interface KnowledgeEdge {
+  source: string;
+  target: string;
+  kind: KnowledgeEdgeKind;
+  tentative: boolean;
+}
+
+export interface KnowledgeGraph {
+  nodes: KnowledgeNode[];
+  edges: KnowledgeEdge[];
+}
+
 export interface MemoryNote {
   id: string;
   workspace_id: string | null;

@@ -23,7 +23,9 @@ and watch the agent like any run. A step is checked after its turn:
   - the step's own check command, if the plan has one, exits with 0
 A passed step gets an evidence level (verified / tests / self) and only real
 evidence teaches the router (brain/learning.py).
-A failed check gets ONE retry with a stronger model (router.step_up): the
+A temporary error from the AI service (busy, rate limited: verify.provider_busy)
+is retried with the SAME model after a pause, up to BUSY_WAITS times, and isn't
+counted in learning. A failed check gets ONE retry with a stronger model (router.step_up): the
 same run continues, so the agent sees what went wrong. After that, you decide:
 retry, skip the step, or stop.
 
@@ -373,6 +375,8 @@ class BrainRunner:
 
     # ================= one step =================
 
+    BUSY_WAITS = (30, 90)   # seconds to wait before retrying the same model after a busy error
+
     async def _do_step(self, task_id: str, sid: str, folder: Path, parallel: bool) -> bool:
         """Run one step until it passes, is skipped, or the user stops. False = stop the plan."""
         task = self.brain.get(task_id)
@@ -383,7 +387,7 @@ class BrainRunner:
         token = secrets.token_urlsafe(18)
         self._tokens[token] = (task_id, sid, str(folder))
         run: RunInfo | None = None
-        attempt = 0
+        attempt = failures = busy = 0
         try:
             prompt = self._brief(task, step, folder, parallel)
             run = await self._start_run(task, step, folder, base, assignment, prompt, token,
@@ -396,12 +400,23 @@ class BrainRunner:
                 self._mut(task_id, lambda t: setattr(t.execution, "message", f"Working on: {step.title}"))
                 run = await self.runs.wait(run.id)
                 ok, why, summary, notes = self._judge(run, judge_tests)
+                if not ok and run.state == "failed" and verify.provider_busy(why) and busy < len(self.BUSY_WAITS):
+                    wait = self.BUSY_WAITS[busy]
+                    busy += 1
+                    self._mut(task_id, lambda t: (
+                        setattr(t.execution, "message", f"{step.title}: the AI service is busy, trying the same model again in {wait} s"),
+                        self._log(t.execution, f"{step.title}: the AI service was busy ({why[:80]}); "
+                                               f"same model again in {wait} s.")))
+                    await asyncio.sleep(wait)
+                    run = await self._retry(task, step, folder, run, assignment, why, token, parallel, busy=True)
+                    continue
                 evidence = detail = None
                 warnings: list[str] = []
                 if ok:
                     ok, why, evidence, detail, warnings = await self._verify(task_id, step, run, folder, base, judge_tests)
                 self._remember(task, sid, notes, folder)
-                self._learn(task, step, assignment, run, ok, attempt, evidence)
+                if not (run.state == "failed" and verify.provider_busy(why)):   # busy errors say nothing about the model
+                    self._learn(task, step, assignment, run, ok, attempt, evidence)
                 if ok:
                     self._mut(task_id, lambda t: (self._set_step(t, sid, state="passed", message=summary, evidence=evidence,
                                                                  evidence_detail=detail, warnings=warnings),
@@ -409,7 +424,8 @@ class BrainRunner:
                     return True
                 self._mut(task_id, lambda t: (self._set_step(t, sid, state="failed", message=why),
                                               self._log(t.execution, f"{step.title}: didn't pass ({why[:120]}).")))
-                stronger = router.step_up(assignment, await self._agents()) if attempt == 1 else None
+                failures += 1
+                stronger = router.step_up(assignment, await self._agents()) if failures == 1 else None
                 if stronger:
                     assignment = stronger
                     self._mut(task_id, lambda t: (self._set_step(t, sid, stepped_up=True),
@@ -439,8 +455,19 @@ class BrainRunner:
             test_command=test_command, memory_env={"AIHUB_URL": config.base_url(), "AIHUB_MEMORY_TOKEN": token})
 
     async def _retry(self, task: BrainTask, step: PlanStep, folder: Path, run: RunInfo, a: StepAssignment,
-                     why: str, token: str, parallel: bool) -> RunInfo:
-        """Continue the same run (it remembers what it tried); a new run if that isn't possible."""
+                     why: str, token: str, parallel: bool, busy: bool = False) -> RunInfo:
+        """Continue the same run (it remembers what it tried); a new run if that isn't possible.
+        busy: the last turn was cut off by a temporary error from the AI service, so just continue."""
+        if busy:
+            message = ("Your last turn was cut off by a temporary error from the AI service. Continue the step "
+                       "where you left off. When you finish, end your reply with the STEP RESULT and NOTES lines.")
+            try:
+                return await self.runs.follow_up(run.id, message, model=a.model, effort=a.effort)
+            except (RunError, KeyError):
+                self.runs.end_step(run.id)
+                return await self._start_run(task, step, folder, await worktree.head_commit(folder), a,
+                                             self._brief(task, step, folder, parallel), token,
+                                             test_command=task.test_command if not parallel else None)
         message = (f"Your step isn't done yet: {why}\n\nFix it. Change only what this step needs. "
                    + (f"AI-Hub runs this check after you: {step.check}\nIf the check command itself is wrong (not your "
                       "code), end with STEP RESULT: blocked: the check command is wrong because <why>. "

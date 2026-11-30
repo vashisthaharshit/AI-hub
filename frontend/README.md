@@ -6,14 +6,14 @@ React + TypeScript + Vite + Tailwind, with Monaco for the diff view.
 
 ```
 frontend/
-├── index.html            loads the fonts (Bricolage Grotesque, Figtree, JetBrains Mono)
+├── index.html            loads the fonts (Geist, JetBrains Mono)
 ├── package.json
 ├── vite.config.ts        dev server on :5173, proxies /api and /ws to the backend on :8000
 ├── tsconfig.json
 └── src/
     ├── main.tsx          entry point
     ├── App.tsx           layout: Home, a workspace (Manual / Brain), Apps, Settings
-    ├── index.css         Tailwind + the theme (colors, shell, motion)
+    ├── index.css         Tailwind + the theme: branch-map background (shell/BranchField.tsx), glass panels, keycap buttons, commit-graph lists; each agent's color, the Brain's violet
     ├── api/
     │   ├── types.ts      TS copies of the backend's Pydantic models (keep in sync!)
     │   └── client.ts     every HTTP call + error handling
@@ -27,8 +27,8 @@ frontend/
     │   └── monaco.ts         loads Monaco from the bundle (works offline)
     └── components/
         ├── home/             Home screen, the orchestration graphic, New workspace
-        ├── shell/            top bar (workspace switcher, Manual/Brain switch, agents), workspace settings
-        ├── brain/            Brain sidebar, new task, task view (plan, router picks, runs)
+        ├── shell/            top bar (workspace switcher, Manual/Brain switch, agents), workspace settings, the branch-map background
+        ├── brain/            Brain sidebar, new task, task view (plan, router picks, runs), agent activity, code map
         ├── apps/             the Apps section
         ├── AgentsPanel.tsx   agent list with status + Test connection
         ├── RunList.tsx       a workspace's Manual chats (polls every 5s)

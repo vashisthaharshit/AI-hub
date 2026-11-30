@@ -4,7 +4,7 @@
 
 import type {
   AgentStatus, AppConnect, BrainAction, BrainCreate, BrainLearning, BrainMode, BrainSettings, BrainTask, MemoryNote, PlanStep, AppGuide, AppInfo, AppRunCreate, AppUpdateCheck, AppUpdateResult, SetupView, AppRequirement, ChangedFile, InstallJob, RunCreate, RunInfo, SettingsView,
-  SummarySettings, SummaryTest, Workspace,
+  KnowledgeGraph, SummarySettings, SummaryTest, Workspace,
 } from "./types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -114,6 +114,10 @@ export const api = {
   brainTaskNotes: (id: string) => request<MemoryNote[]>(`/api/brain/tasks/${id}/notes`),
   brainLearning: () => request<BrainLearning>("/api/brain/learning"),
   workspaceNotes: (id: string) => request<MemoryNote[]>(`/api/workspaces/${id}/notes`),
+  knowledgeGraph: (id: string, signal: AbortSignal) =>
+    request<KnowledgeGraph>(`/api/workspaces/${id}/knowledge-graph`, { signal }),
+  brainAgentRuns: (id: string, signal: AbortSignal) =>
+    request<RunInfo[]>(`/api/runs?brain_task_id=${encodeURIComponent(id)}&include_steps=true`, { signal }),
   deleteWorkspaceNote: (wsId: string, noteId: string) =>
     request<{ deleted: boolean }>(`/api/workspaces/${wsId}/notes/${noteId}`, { method: "DELETE" }),
   brainDirect: (id: string) => request<BrainTask>(`/api/brain/tasks/${id}/direct`, { method: "POST" }),

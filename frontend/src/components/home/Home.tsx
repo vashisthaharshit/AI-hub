@@ -51,13 +51,13 @@ export function Home({ agents, refreshKey, onOpen, onOpenApps }: Props) {
               ))
             ) : (
               <span className="agent-pill text-amber-300">
-                <span className="live-dot" style={{ ["--dot" as string]: "#f2b25a" }} />
+                <span className="live-dot" style={{ ["--dot" as string]: "var(--color-warn)" }} />
                 No agent signed in yet: install Claude Code, Codex or Antigravity
               </span>
             )}
           </div>
         </div>
-        <div className="enter" style={delay(2)}>
+        <div className="hero-art enter" style={delay(2)}>
           <Constellation />
         </div>
       </section>
@@ -77,7 +77,7 @@ export function Home({ agents, refreshKey, onOpen, onOpenApps }: Props) {
           <li>
             <span className="n">3</span>
             <p className="mt-2 font-semibold">Review, then keep</p>
-            <p className="mt-1 text-sm text-zinc-400">Agents work on a copy. Your files change only when you click Keep.</p>
+            <p className="mt-1 text-sm text-zinc-400">Agents work on a separate copy of your repo. Your files change only when you click Keep.</p>
           </li>
         </ol>
       )}
@@ -96,7 +96,7 @@ export function Home({ agents, refreshKey, onOpen, onOpenApps }: Props) {
             <span className="text-sm">Add a product from its repository folder</span>
           </button>
           {workspaces === null
-            ? [0, 1].map((i) => <div key={i} className="ws-card animate-pulse" style={tint("#343e63")} />)
+            ? [0, 1].map((i) => <div key={i} className="ws-card animate-pulse" style={tint("var(--color-zinc-700)")} />)
             : workspaces.map((ws) => (
                 <button key={ws.id} className="ws-card" style={tint(wsColor(ws.color))} onClick={() => onOpen(ws)}>
                   <div className="flex items-center gap-2">

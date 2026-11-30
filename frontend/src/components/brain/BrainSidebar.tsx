@@ -67,7 +67,7 @@ export function BrainSidebar({ workspaceId, selectedId, creating, refreshKey, on
                     {t.execution && t.execution.state !== "discarded" ? (
                       <>
                         <span className="live-dot" data-live={t.execution.state === "running"}
-                          style={{ ["--dot" as string]: t.execution.state === "waiting" ? "#f2b25a" : t.execution.state === "running" ? "var(--color-brain)" : t.execution.state === "done" || t.execution.state === "kept" ? "#4ade9b" : "#7f89ab" }} />
+                          style={{ ["--dot" as string]: t.execution.state === "waiting" ? "var(--color-warn)" : t.execution.state === "running" ? "var(--color-brain)" : t.execution.state === "done" || t.execution.state === "kept" ? "var(--color-ok)" : "var(--color-zinc-500)" }} />
                         {RUN_LABEL[t.execution.state] ?? t.execution.state}
                       </>
                     ) : (

@@ -220,6 +220,14 @@ command or the tests passed), so it doesn't learn from steps nobody checked. See
 
 Runs started by a Brain task stay in Brain; **Move to Manual** brings one over to keep chatting with it there.
 
+**Agent activity.** On a running task, **Show agent activity** lists each wave and which agent and model is on each
+step right now (running, checking, waiting for you, merged), plus any fix-up runs.
+
+**Code map.** The **Code map** button in the top bar draws the code graph of the workspace: files, functions,
+API routes and tests, grouped by folder, with their links (imports, calls, route handlers, pages that call a route,
+tests). Search for anything, click a node to see what it's connected to. It's the same graph the planner and the
+agents' memory tools use, built by code with no AI call.
+
 ## 🔍 How it works
 
 ```mermaid

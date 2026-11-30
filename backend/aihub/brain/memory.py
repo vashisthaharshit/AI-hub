@@ -47,6 +47,21 @@ def file_hash(folder: Path, rel: str) -> str | None:
         return None
 
 
+def repo_path(path: str, folder: Path) -> str | None:
+    """A file path an agent wrote, as a path inside the repo ("backend/main.py").
+    Agents sometimes write the absolute path of their working copy
+    (C:/Users/me/.aihub/worktrees/brain-x-s1/backend/main.py): keep the part after
+    the copy's folder. Other absolute paths are outside the repo: None."""
+    p = path.strip().strip("`").replace("\\", "/")
+    marker = f"/{folder.name}/"
+    if marker in p:
+        p = p.split(marker, 1)[1]
+    elif p.startswith("/") or re.match(r"[A-Za-z]:/", p):
+        return None
+    p = re.sub(r"^(\./)+", "", p)
+    return p or None
+
+
 def words(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9_]{3,}", text.lower()) if w not in STOPWORDS}
 
@@ -68,7 +83,8 @@ class Memory:
         text = " ".join(text.split())[:600]
         if len(text) < 8:
             return None
-        files = sorted({f.strip().strip("`").lstrip("./") for f in [*files, *PATH_RE.findall(text)] if f.strip()})[:10]
+        found = (repo_path(f, folder) for f in [*files, *PATH_RE.findall(text)])
+        files = sorted({f for f in found if f})[:10]
         entries = [{"path": f, "hash": file_hash(folder, f)} for f in files]
         note_id = uuid.uuid4().hex[:12]
         self.db.add_note(note_id, workspace_id, task_id, scope, text, entries)

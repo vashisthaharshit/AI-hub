@@ -67,6 +67,9 @@ class Scripted(AgentAdapter):
         session = f"s-{title}-{n}"
         self.sessions[session] = title
         yield AgentEvent(kind="session_started", data={"session_id": session, "model": options.model})
+        if attempt.get("error"):   # the agent's process fails, e.g. its AI service is busy
+            yield AgentEvent(kind="error", data={"message": attempt["error"]})
+            return
         for rel, text in (attempt.get("files") or {}).items():
             path = workdir / rel
             if text is None:
@@ -240,6 +243,25 @@ def test_failed_step_retries_with_a_stronger_model(tmp_path, repo):
     asyncio.run(go())
 
 
+def test_busy_service_retries_the_same_model(tmp_path, repo, monkeypatch):
+    """A busy/rate-limited AI service is not the model failing: same model again, no step-up, not learned."""
+    monkeypatch.setattr(BrainRunner, "BUSY_WAITS", (0, 0))
+    script = {"API": [{"error": "error: Our servers are experiencing high traffic right now, please try again in a minute"},
+                      {"files": {"api.py": "x = 1\n"}}]}
+    db, adapter, runner = setup(tmp_path, repo, script, [step("s1", "API")])
+
+    async def go():
+        await runner.start("t1")
+        task = await until(runner, {"done", "failed", "waiting"})
+        prog = task.execution.steps["s1"]
+        assert task.execution.state == "done" and prog.state == "passed" and not prog.stepped_up
+        assert adapter.counts["API"] == 2 and adapter.prompts[1][1].model == "small"
+        assert any("AI service was busy" in entry.text for entry in task.execution.log)
+        assert learning.load(db).get(("build", "easy", "small"), (0, 0)) == (0, 0)
+
+    asyncio.run(go())
+
+
 def test_still_failing_asks_the_user_then_skip(tmp_path, repo):
     script = {"API": [{"report": "blocked: missing key"}], "Docs": [{"files": {"docs.md": "hi\n"}}]}
     db, adapter, runner = setup(tmp_path, repo, script, [step("s1", "API"), step("s2", "Docs", deps=["s1"])])
@@ -324,6 +346,17 @@ def test_notes_search_staleness_and_promotion(tmp_path):
     notes = mem.notes(workspace_id="ws", folder=folder, scope="repo")
     assert next(n for n in notes if "bcrypt" in n.text).stale_files == ["auth.py"]
     assert mem.forget_task("t1") == 0          # already repo notes
+
+
+def test_note_paths_are_repo_relative(tmp_path):
+    folder = tmp_path / "brain-abc-s1"
+    (folder / "backend").mkdir(parents=True)
+    (folder / "backend" / "main.py").write_bytes(b"x = 1\n")
+    memory = Memory(Database(tmp_path / "a.db"))
+    note = memory.add(workspace_id="ws", task_id="t1", folder=folder,
+                      text=f"Added the route in {folder.as_posix()}/backend/main.py and a job in .github/ci.yml",
+                      files=["./backend/main.py", "/etc/other.py"])
+    assert note.files == [".github/ci.yml", "backend/main.py"] and not note.stale_files
 
 
 def test_code_index(tmp_path):

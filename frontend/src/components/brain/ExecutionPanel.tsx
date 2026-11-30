@@ -8,7 +8,8 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { api, errorText } from "../../api/client";
 import type { AgentStatus, BrainAction, BrainTask, Evidence, MemoryNote, StepProgress } from "../../api/types";
 import { timeAgo } from "../../lib/events";
-import { agentColor } from "../../lib/theme";
+import { agentColor, tint } from "../../lib/theme";
+import { AgentActivityPanel } from "./AgentActivityPanel";
 
 const DiffViewer = lazy(() => import("../DiffViewer"));
 
@@ -22,11 +23,11 @@ const STATE_TEXT: Record<StepProgress["state"], string> = {
 
 const BANNER: Record<string, { label: string; color: string }> = {
   running: { label: "Running", color: "var(--color-brain)" },
-  waiting: { label: "Waiting for you", color: "#f2b25a" },
-  done: { label: "Done, ready for your review", color: "#4ade9b" },
-  stopped: { label: "Stopped", color: "#8c95b5" },
-  failed: { label: "Paused by a problem", color: "#f87171" },
-  kept: { label: "Kept", color: "#4ade9b" },
+  waiting: { label: "Waiting for you", color: "var(--color-warn)" },
+  done: { label: "Done, ready for your review", color: "var(--color-ok)" },
+  stopped: { label: "Stopped", color: "var(--color-zinc-500)" },
+  failed: { label: "Paused by a problem", color: "var(--color-bad)" },
+  kept: { label: "Kept", color: "var(--color-ok)" },
 };
 
 /** Agent text: `code` shown as code, and [label](link) as its label (web links stay clickable;
@@ -55,9 +56,9 @@ export function Rich({ text }: { text: string }) {
 }
 
 const EVIDENCE: Record<Evidence, { label: string; color: string }> = {
-  verified: { label: "✓ verified", color: "#4ade9b" },
-  tests: { label: "tests passed", color: "#7dd3fc" },
-  self: { label: "agent's word only", color: "#a1a1aa" },
+  verified: { label: "✓ verified", color: "var(--color-ok)" },
+  tests: { label: "tests passed", color: "var(--color-sky-300)" },
+  self: { label: "agent's word only", color: "var(--color-zinc-400)" },
 };
 
 function EvidenceBadge({ evidence, detail }: { evidence: Evidence; detail?: string | null }) {
@@ -203,10 +204,11 @@ export function ExecutionPanel({ task, agents, onUpdate, onOpenRun }: Props) {
           </p>
         )}
       </div>
+      <AgentActivityPanel task={task} agents={agents} />
 
       {/* what it needs from you */}
       {ex.state === "waiting" && (
-        <div className="exec-card space-y-3" style={{ ["--accent" as string]: "#f2b25a" }}>
+        <div className="exec-card space-y-3" style={{ ["--accent" as string]: "var(--color-warn)" }}>
           {ex.waiting_for === "approve" ? (
             <>
               <p className="font-semibold">
@@ -280,7 +282,7 @@ export function ExecutionPanel({ task, agents, onUpdate, onOpenRun }: Props) {
                 const effort = p?.effort ?? step?.assignment?.effort;
                 const long = (p?.message?.length ?? 0) > 180;
                 return (
-                  <div key={id} className="step-row" data-state={state}>
+                  <div key={id} className="step-row" data-state={state} style={tint(agentColor(agentId))}>
                     <StatusIcon state={state} />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -329,7 +331,7 @@ export function ExecutionPanel({ task, agents, onUpdate, onOpenRun }: Props) {
 
       {/* the result */}
       {ex.final_tests !== null && (
-        <details className="exec-card" style={{ ["--accent" as string]: ex.final_tests ? "#4ade9b" : "#f87171" }}>
+        <details className="exec-card" style={{ ["--accent" as string]: ex.final_tests ? "var(--color-ok)" : "var(--color-bad)" }}>
           <summary className={`text-sm font-semibold ${ex.final_tests ? "text-emerald-300" : "text-red-300"}`}>
             {ex.final_tests ? "✓ The tests pass on the combined result" : "The tests fail on the combined result"}
           </summary>

@@ -22,6 +22,7 @@ import { RunList } from "./components/RunList";
 import { RunView } from "./components/RunView";
 import { SettingsPage } from "./components/SettingsPage";
 import { TopBar, type Mode } from "./components/shell/TopBar";
+import { BranchField } from "./components/shell/BranchField";
 import { WorkspaceSettingsDialog } from "./components/shell/WorkspaceSettingsDialog";
 import { useAgents } from "./hooks/useAgents";
 import { wsColor } from "./lib/theme";
@@ -90,6 +91,7 @@ export default function App() {
 
   return (
     <div className="shell" data-full={!hasSidebar} style={shellStyle}>
+      <BranchField />
       <TopBar
         view={view}
         workspace={workspace}

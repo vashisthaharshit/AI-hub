@@ -727,6 +727,25 @@ class BrainAnswer(BaseModel):
     briefs: dict[str, str] = Field(default_factory=dict)   # edited briefs for the next steps (approve)
 
 
+class KnowledgeNode(BaseModel):
+    id: str
+    label: str
+    kind: Literal["file", "test", "symbol", "route"]
+    path: str
+
+
+class KnowledgeEdge(BaseModel):
+    source: str
+    target: str
+    kind: Literal["imports", "defines", "calls", "handles", "requests", "tested by"]
+    tentative: bool = False
+
+
+class KnowledgeGraph(BaseModel):
+    nodes: list[KnowledgeNode]
+    edges: list[KnowledgeEdge]
+
+
 class MemoryNote(BaseModel):
     """Something an agent learned about the repo (brain/memory.py)."""
 

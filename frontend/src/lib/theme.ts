@@ -4,7 +4,7 @@ import type { CSSProperties } from "react";
 import type { WorkspaceColor } from "../api/types";
 
 export const WORKSPACE_COLORS: Record<WorkspaceColor, string> = {
-  sky: "#8e9bff",
+  sky: "#a898ff",
   violet: "#b48cff",
   emerald: "#4ade9b",
   amber: "#f2b25a",
@@ -20,7 +20,7 @@ export const AGENT_COLORS: Record<string, string> = {
   antigravity: "#f47fb4",
 };
 
-export const agentColor = (id: string | null | undefined) => AGENT_COLORS[id ?? ""] ?? "#8e9bff";
+export const agentColor = (id: string | null | undefined) => AGENT_COLORS[id ?? ""] ?? "#a898ff";
 export const wsColor = (c: WorkspaceColor | string | null | undefined) =>
   WORKSPACE_COLORS[(c ?? "sky") as WorkspaceColor] ?? WORKSPACE_COLORS.sky;
 

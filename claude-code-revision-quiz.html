@@ -1,0 +1,90 @@
+<div id="claude-code-revision-quiz">
+  <form>
+    <div class="questions"></div>
+    <div class="viz-row">
+      <button class="btn btn-primary" type="submit" disabled>Submit</button>
+      <span class="progress-text" aria-live="polite"></span>
+    </div>
+  </form>
+  <div class="results" aria-live="polite"></div>
+</div>
+<style>
+  #claude-code-revision-quiz fieldset {
+    border: 0;
+    padding: 0;
+    margin: 0 0 1em;
+    min-inline-size: 0;
+  }
+  #claude-code-revision-quiz legend { font-weight: 500; margin-bottom: .35em; }
+  #claude-code-revision-quiz .results:not(:empty) { margin-top: 1em; }
+</style>
+<script>
+(() => {
+  const questions = [
+    ["Claude reads a file with a tool. What happens next?", ["The result goes back to Claude to guide its next step", "Claude automatically edits the file", "The tool chooses the next task", "The session changes permission mode"], 0, "The model uses each tool result to decide whether to take another action or finish."],
+    ["You want Claude to inspect an unfamiliar repository and propose a fix before it starts editing. Which mode fits?", ["default", "acceptEdits", "plan", "bypassPermissions"], 2, "Plan Mode gives you a checkpoint to review the approach before implementation."],
+    ["You want fewer interruptions for routine formatting edits that are easy to undo. Which mode fits?", ["plan", "acceptEdits", "default", "bypassPermissions"], 1, "acceptEdits is suited to routine, reversible edits. Its scope is narrower than bypassing permission prompts across the session."],
+    ["Where should a team commit shared permission rules?", ["~/.claude/settings.json", ".claude/settings.local.json", "The session prompt", ".claude/settings.json"], 3, "The project settings file can be committed so teammates inherit the shared rules."],
+    ["Which file is for your own preferences in just one repository?", [".claude/settings.local.json", ".claude/settings.json", "managed-settings.json", "~/.claude/settings.json"], 0, "The local project file applies to one project and is kept out of Git."],
+    ["A project rule allows an edit that a managed rule denies. The session uses bypassPermissions. What happens?", ["Claude asks the project owner", "The project allow wins", "The edit is blocked", "Claude switches to plan"], 2, "The managed deny wins over the project allow and still applies in bypassPermissions."],
+    ["A destructive command can run with human approval. When should the person decide?", ["After execution", "Before execution", "After the next code review", "When the session ends"], 1, "Approval belongs before execution, while the person can still prevent the action."],
+    ["A bot approves a pull request that changes security-sensitive code. When should a human review it?", ["After deployment", "Only if the bot finds a problem", "After merge", "Before merge"], 3, "Human review belongs before the sensitive change lands. The bot's findings help inform that decision."]
+  ];
+  const root = document.getElementById("claude-code-revision-quiz");
+  const form = root.querySelector("form");
+  const submit = form.querySelector("button");
+  const progress = form.querySelector(".progress-text");
+  const results = root.querySelector(".results");
+  const fields = questions.map(([question, options], index) => {
+    const field = document.createElement("fieldset");
+    const legend = document.createElement("legend");
+    legend.textContent = `Q${index + 1}. ${question}`;
+    field.append(legend);
+    options.forEach((option, choice) => {
+      const label = document.createElement("label");
+      label.className = "form-check";
+      const radio = document.createElement("input");
+      radio.className = "form-check-input";
+      radio.type = "radio";
+      radio.name = `question-${index}`;
+      radio.value = String(choice);
+      radio.required = true;
+      const caption = document.createElement("span");
+      caption.className = "form-check-label";
+      caption.textContent = option;
+      label.append(radio, caption);
+      field.append(label);
+    });
+    form.querySelector(".questions").append(field);
+    return field;
+  });
+  const readChoices = () => fields.map(field => field.querySelector("input:checked"));
+  function updateProgress() {
+    const count = readChoices().filter(Boolean).length;
+    progress.textContent = `${count} of ${questions.length} answered`;
+    submit.disabled = count !== questions.length;
+  }
+  form.addEventListener("change", updateProgress);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const choices = readChoices();
+    if (submit.disabled || choices.some(choice => !choice)) return;
+    const score = choices.filter((choice, index) => Number(choice.value) === questions[index][2]).length;
+    const heading = document.createElement("h3");
+    heading.textContent = `Score: ${score}/${questions.length}`;
+    const review = document.createElement("ol");
+    questions.forEach(([, options, answer, explanation], index) => {
+      const item = document.createElement("li");
+      const choice = Number(choices[index].value);
+      item.textContent = choice === answer
+        ? `Correct. ${explanation}`
+        : `You chose “${options[choice]}.” Correct answer: “${options[answer]}.” ${explanation}`;
+      review.append(item);
+    });
+    results.replaceChildren(heading, review);
+    fields.forEach(field => { field.disabled = true; });
+    submit.disabled = true;
+  });
+  updateProgress();
+})();
+</script>

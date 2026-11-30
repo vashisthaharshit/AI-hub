@@ -4,7 +4,7 @@
 
 import { useEffect, useState } from "react";
 
-const BRAIN = "#8e9bff";
+const BRAIN = "#a898ff";
 const CLAUDE = "#f2a65a";
 const CODEX = "#58e0c6";
 const ANTIGRAVITY = "#f47fb4";
@@ -28,12 +28,13 @@ function Node({ x, y, color, label, sub, r = 26, icon }: {
 }) {
   return (
     <g transform={`translate(${x} ${y})`}>
-      <circle r={r + 14} fill={color} opacity={0.12} className="halo" />
-      <circle r={r} fill="#151b2e" stroke={color} strokeWidth={1.5} />
+      <circle r={r + 16} fill={color} opacity={0.3} className="halo" />
+      <circle r={r + 5} fill="none" stroke={color} strokeOpacity={0.25} strokeWidth={1} />
+      <circle r={r} fill="#0b0f1f" stroke={color} strokeWidth={1.8} style={{ filter: `drop-shadow(0 0 10px ${color}aa)` }} />
       <g color={color}>{icon}</g>
       {/* a dark outline so links passing behind a label don't cut through it */}
-      <text y={r + 22} textAnchor="middle" paintOrder="stroke" stroke="#0d1120" strokeWidth={4} strokeLinejoin="round" fill="#e9edfa" fontSize="13" fontWeight="650" fontFamily="Figtree, sans-serif">{label}</text>
-      <text y={r + 38} textAnchor="middle" paintOrder="stroke" stroke="#0d1120" strokeWidth={4} strokeLinejoin="round" fill="#7f89ab" fontSize="11" fontFamily="Figtree, sans-serif">{sub}</text>
+      <text y={r + 22} textAnchor="middle" paintOrder="stroke" stroke="#080b14" strokeWidth={4} strokeLinejoin="round" fill="#eef0f8" fontSize="13" fontWeight="650" fontFamily="Geist, sans-serif">{label}</text>
+      <text y={r + 38} textAnchor="middle" paintOrder="stroke" stroke="#080b14" strokeWidth={4} strokeLinejoin="round" fill="#7a83a3" fontSize="11" fontFamily="Geist, sans-serif">{sub}</text>
     </g>
   );
 }
@@ -67,8 +68,8 @@ export function Constellation() {
       aria-label="Your repo in the middle; the Brain plans the work and Claude Code, Codex and Antigravity do it">
       <defs>
         <radialGradient id="glow" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="#8e9bff" stopOpacity=".22" />
-          <stop offset="100%" stopColor="#8e9bff" stopOpacity="0" />
+          <stop offset="0%" stopColor="#a898ff" stopOpacity=".22" />
+          <stop offset="100%" stopColor="#a898ff" stopOpacity="0" />
         </radialGradient>
       </defs>
       <circle cx="260" cy="180" r="150" fill="url(#glow)" />
@@ -82,7 +83,7 @@ export function Constellation() {
           </animateMotion>
         </circle>
       ))}
-      <Node x={260} y={180} r={30} color="#e9edfa" label="Your repo" sub="one workspace" icon={icon.repo} />
+      <Node x={260} y={180} r={30} color="#eef0f8" label="Your repo" sub="one workspace" icon={icon.repo} />
       <Node x={175} y={82} color={BRAIN} label="Brain" sub="plans the steps" icon={icon.brain} />
       <Node x={100} y={228} color={CLAUDE} label="Claude Code" sub="does a step" icon={icon.spark} />
       <Node x={405} y={150} color={CODEX} label="Codex" sub="does a step" icon={icon.hex} />

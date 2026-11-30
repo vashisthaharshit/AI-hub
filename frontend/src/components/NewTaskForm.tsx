@@ -126,10 +126,10 @@ export function NewTaskForm({ workspace, agents, onCreated, onWorkspaceChanged }
             />
           </label>
           {!prompt && (
-            <div className="-mt-2 flex flex-wrap gap-2">
+            <div className="ideas" aria-label="Ideas">
               {IDEAS.map((idea) => (
                 <button key={idea} type="button" onClick={() => setPrompt(idea)}
-                  className="rounded-full border border-zinc-800 px-3 py-1 text-xs text-zinc-400 transition hover:border-zinc-600 hover:text-zinc-200">
+                  className="idea">
                   {idea}
                 </button>
               ))}

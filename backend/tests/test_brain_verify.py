@@ -174,6 +174,28 @@ def test_graph_links(tmp_path, repo):
     assert is_test_file("web/__tests__/x.ts") and is_test_file("a/b.spec.tsx") and not is_test_file("a/testing.py")
 
 
+def test_provider_busy():
+    busy = ["error: Our servers are experiencing high traffic right now, please try again in a minute",
+            "429 Too Many Requests", "API Error: 529 Overloaded", "rate limit reached for this model",
+            "Service Unavailable", "the model is temporarily unavailable"]
+    assert all(verify.provider_busy(e) for e in busy)
+    real = ["the tests fail (pytest -q)", "its check command failed (pytest, exit code 1)",
+            "the agent says it's blocked: no frontend folder", "", "SyntaxError in app.py line 503x"]
+    assert not any(verify.provider_busy(e) for e in real)
+
+
+def test_graph_explorer_export(repo):
+    graph = CodeGraph(CodeIndex()).build(make_code_repo(repo)).export()
+    nodes = {node.id: node for node in graph.nodes}
+    assert len(nodes) == len(graph.nodes)
+    assert {node.kind for node in graph.nodes} == {"file", "symbol", "route", "test"}
+    assert all(edge.source in nodes and edge.target in nodes for edge in graph.edges)
+    assert any(node.kind == "symbol" and node.label == "LoginForm" for node in graph.nodes)
+    assert {edge.kind for edge in graph.edges} == {"imports", "defines", "calls", "handles", "requests", "tested by"}
+    assert any(edge.tentative and nodes[edge.target].label == "GET /api/users/{user_id}" for edge in graph.edges)
+    assert any(edge.tentative and nodes[edge.target].label == "test_tokens.py" for edge in graph.edges)
+
+
 def test_graph_questions(tmp_path, repo):
     make_code_repo(repo)
     graph = CodeGraph(CodeIndex())

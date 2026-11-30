@@ -160,6 +160,21 @@ async def run_check(command: str, folder: Path) -> tuple[int, str]:
     return code, output[-1500:]
 
 
+# Errors that mean "the AI service is busy right now", not "this model can't do the step".
+_BUSY = re.compile(
+    r"high traffic|overloaded|rate.?limit|too many requests|\b(429|503|529)\b|try again (later|in)"
+    r"|temporarily unavailable|service unavailable|capacity|server(s)? (is|are) busy",
+    re.IGNORECASE,
+)
+
+
+def provider_busy(error: str) -> bool:
+    """True for a temporary error from the agent's AI service (busy, rate limited, overloaded).
+    The Brain retries those with the same model after a pause instead of stepping up, and
+    doesn't count them in learning: they say nothing about whether the model can do the step."""
+    return bool(_BUSY.search(error or ""))
+
+
 def evidence(*, check_passed: bool | None, tests_passed: bool | None, tests_changed: bool) -> str:
     if check_passed:
         return "verified"

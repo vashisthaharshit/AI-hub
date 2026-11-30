@@ -7,6 +7,7 @@ import type { AgentStatus, Workspace } from "../../api/types";
 import { isUsable } from "../../hooks/useAgents";
 import { agentColor, tint, wsColor } from "../../lib/theme";
 import { AgentsPanel } from "../AgentsPanel";
+import { KnowledgeGraphControl } from "../brain/KnowledgeGraphView";
 
 export type Mode = "manual" | "brain";
 
@@ -143,6 +144,7 @@ export function TopBar(p: Props) {
       )}
 
       <div className="ml-auto flex items-center gap-2">
+        {p.view === "workspace" && p.workspace && <KnowledgeGraphControl key={p.workspace.id} workspace={p.workspace} />}
         {p.hasSidebar && (
           <button className="workspace-button sidebar-toggle" aria-expanded={p.sidebarOpen} onClick={p.onToggleSidebar}>
             Chats
@@ -153,15 +155,15 @@ export function TopBar(p: Props) {
             title="Your agents">
             {shown.length === 0 ? (
               <span className="agent-pill">
-                <span className="live-dot" style={{ ["--dot" as string]: "#f2b25a" }} />
+                <span className="live-dot" style={{ ["--dot" as string]: "var(--color-warn)" }} />
                 {p.agentsState.loading ? "Checking agents..." : "No agents"}
               </span>
             ) : (
               shown.map((a) => (
-                <span key={a.id} className="agent-pill">
+                <span key={a.id} className="agent-pill" title={a.name}>
                   <span className="live-dot" data-live={isUsable(a)}
-                    style={{ ["--dot" as string]: isUsable(a) ? agentColor(a.id) : "#4d5880" }} />
-                  <span className="hide-sm">{a.name}</span>
+                    style={{ ["--dot" as string]: isUsable(a) ? agentColor(a.id) : "var(--color-zinc-600)" }} />
+                  <span className="hide-md">{a.name}</span>
                 </span>
               ))
             )}

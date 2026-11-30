@@ -62,6 +62,7 @@ Endpoints
   GET  /api/brain/tasks/{id}/files | notes   the plan's changes; what its agents noted
   GET  /api/brain/learning             what the Brain learned from past steps
   GET  /api/workspaces/{id}/notes      project memory (DELETE .../notes/{note_id} to forget one)
+  GET  /api/workspaces/{id}/knowledge-graph   the code map: files, functions, routes, tests and their links
   POST /api/internal/memory            used by the memory tool server, not the UI
   GET  /api/apps/{id}/tools            look again for the tools the app needs (fresh, not cached)
   POST /api/tools/{tool}/install       install a tool with winget (one at a time)
@@ -71,6 +72,7 @@ Endpoints
 """
 
 import argparse
+import asyncio
 import threading
 import webbrowser
 from contextlib import asynccontextmanager
@@ -98,7 +100,7 @@ from aihub.models import (
     AgentStatus, AppConnect, AppGuide, AppInfo, AppRequirement, AppRunCreate, AppTrust, AppUpdateCheck,
     AppUpdateResult, BrainAnswer, BrainCreate, BrainLearning, BrainPlanRequest, BrainSettings, BrainTask, BrainTaskEdit, MemoryNote, OpenPath, SetupSave,
     SetupView, ApprovalDecision, InstallJob, ApprovalRequest, BulkDelete, ChangedFile, FollowUp, KeyUpdate, RunCreate,
-    RunInfo, SettingsView, SummarySettings, SummaryTest, UsageWindow, Workspace, WorkspaceCreate, WorkspaceEdit,
+    KnowledgeGraph, RunInfo, SettingsView, SummarySettings, SummaryTest, UsageWindow, Workspace, WorkspaceCreate, WorkspaceEdit,
 )
 from aihub.runner import RunError, RunManager
 from aihub.secrets_store import UnavailableStore, default_store
@@ -203,11 +205,12 @@ async def unhide_models(agent_id: str):
 # ---------- runs ----------
 
 @app.get("/api/runs", response_model=list[RunInfo])
-async def list_runs(limit: int = 50, workspace_id: str | None = None, brain_task_id: str | None = None):
+async def list_runs(limit: int = 50, workspace_id: str | None = None, brain_task_id: str | None = None,
+                    include_steps: bool = False):
     """Manual's list (runs started in Manual, or moved there), or one Brain task's runs.
     App runs are listed per app."""
     if brain_task_id:
-        return app.state.db.list_runs(limit, brain_task_id=brain_task_id)
+        return app.state.db.list_runs(limit, kind=None if include_steps else "task", brain_task_id=brain_task_id)
     return app.state.db.list_runs(limit, workspace_id=workspace_id, origin="manual")
 
 
@@ -468,6 +471,20 @@ async def brain_task_notes(task_id: str):
 @app.get("/api/brain/learning", response_model=BrainLearning)
 async def brain_learning():
     return learning.summary(app.state.db)
+
+
+@app.get("/api/workspaces/{ws_id}/knowledge-graph", response_model=KnowledgeGraph)
+async def workspace_knowledge_graph(ws_id: str):
+    workspace = app.state.db.get_workspace(ws_id)
+    if not workspace:
+        raise HTTPException(404, "Workspace not found.")
+    folder = Path(workspace.repo_path)
+    if not folder.is_dir():
+        raise HTTPException(404, "The workspace folder is unavailable.")
+    """The code map in the top bar. Built by code (brain/graph.py), no AI call.
+    A fresh snapshot, so it never changes the planner's index while a Brain task reads it."""
+    snapshot = Memory(app.state.db)
+    return await asyncio.to_thread(lambda: snapshot.graph.build(folder).export())
 
 
 @app.get("/api/workspaces/{ws_id}/notes", response_model=list[MemoryNote])
@@ -739,8 +756,22 @@ async def run_events(ws: WebSocket, run_id: str, after: int = -1):
 # ---------- the UI ----------
 # Mounted last, so /api and /ws routes above take priority over static files.
 
+class UIFiles(StaticFiles):
+    """The built UI. index.html must be checked again on every load (otherwise the
+    browser keeps showing an old build after `npm run build`); the files in
+    assets/ have a content hash in their name, so they can be kept forever."""
+
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        if path.startswith("assets/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 if config.FRONTEND_DIST.is_dir():
-    app.mount("/", StaticFiles(directory=config.FRONTEND_DIST, html=True), name="ui")
+    app.mount("/", UIFiles(directory=config.FRONTEND_DIST, html=True), name="ui")
 else:
     @app.get("/")
     async def ui_not_built():

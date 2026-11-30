@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from aihub.brain.digest import list_files
+from aihub.models import KnowledgeEdge, KnowledgeGraph, KnowledgeNode
 
 PY_EXTS = (".py",)
 JS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
@@ -167,6 +168,44 @@ class Graph:
     callers: dict[tuple[str, str], set[tuple[str, str]]]   # (file, func) -> {(file, func)} that call it
     defs: dict[str, list[str]]         # name -> files defining it
 
+    def export(self) -> KnowledgeGraph:
+        nodes = {}
+        edges = {}
+
+        def node(kind, path, label, name=""):
+            key = f"{kind}:{path}:{name}"
+            nodes[key] = KnowledgeNode(id=key, label=label, kind=kind, path=path)
+            return key
+
+        def edge(source, target, kind, tentative=False):
+            key = (source, target, kind)
+            if key not in edges or not tentative:
+                edges[key] = KnowledgeEdge(source=source, target=target, kind=kind, tentative=tentative)
+
+        files = {path: node("test" if is_test_file(path) else "file", path, posixpath.basename(path))
+                 for path in sorted(self.files)}
+        symbols = {(path, name): node("symbol", path, name, name)
+                   for name, paths in sorted(self.defs.items()) for path in sorted(paths)}
+        for (path, _), symbol in symbols.items():
+            edge(files[path], symbol, "defines")
+        for (path, name), callers in sorted(self.callers.items()):
+            for caller in sorted(callers):
+                edge(symbols[caller], symbols[path, name], "calls")
+        for path, targets in sorted(self.imports.items()):
+            for target in sorted(targets):
+                edge(files[path], files[target], "imports")
+        for tentative, tests in ((False, self.tests), (True, self.tests_maybe)):
+            for path, targets in sorted(tests.items()):
+                for target in sorted(targets):
+                    edge(files[path], files[target], "tested by", tentative)
+        for method, url, handler, path in sorted(self.routes):
+            label = f"{method} {url}"
+            route = node("route", path, label, f"{label}:{handler}")
+            edge(route, symbols.get((path, handler), files[path]), "handles")
+            for caller, _, tentative in self.requests.get(label, ()):
+                edge(files[caller], route, "requests", tentative)
+        return KnowledgeGraph(nodes=list(nodes.values()), edges=list(edges.values()))
+
 
 class CodeGraph:
     """Builds and caches the graph per folder; files are re-read only when they change."""
@@ -183,10 +222,12 @@ class CodeGraph:
         facts_cache = self._facts.setdefault(str(folder), {})
         for gone in set(facts_cache) - set(cache):
             del facts_cache[gone]
-        for rel, (mtime, _syms, text) in cache.items():
+        for rel, (mtime, symbols, text) in cache.items():
             if rel in facts_cache and facts_cache[rel][0] == mtime:
                 continue
             facts = _py_facts(text) if rel.endswith(PY_EXTS) else _js_facts(text) if rel.endswith(JS_EXTS) else FileFacts()
+            if rel.endswith(JS_EXTS):
+                facts.defs = [symbol.name for symbol in symbols]
             facts_cache[rel] = (mtime, facts)
         key = tuple(sorted((rel, m) for rel, (m, _) in facts_cache.items()))
         known = self._graphs.get(str(folder))

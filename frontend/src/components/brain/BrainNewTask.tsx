@@ -88,10 +88,10 @@ export function BrainNewTask({ workspace, onCreated }: Props) {
             />
           </label>
           {!request && (
-            <div className="-mt-2 flex flex-wrap gap-2">
+            <div className="ideas" aria-label="Ideas">
               {IDEAS.map((idea) => (
                 <button key={idea} type="button" onClick={() => setRequest(idea)}
-                  className="rounded-full border border-zinc-800 px-3 py-1 text-xs text-zinc-400 transition hover:border-zinc-600 hover:text-zinc-200">
+                  className="idea">
                   {idea}
                 </button>
               ))}
@@ -113,7 +113,7 @@ export function BrainNewTask({ workspace, onCreated }: Props) {
 
           <fieldset className="flex flex-col gap-1.5">
             <legend className="mb-1.5 text-sm font-medium">Cost vs quality</legend>
-            <div className="flex flex-wrap gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               <ModeButton active={mode === ""} onClick={() => setMode("")} label="Default" text={`From Settings (${MODES.find((m) => m.id === defaultMode)?.label ?? "Balanced"})`} />
               {MODES.map((m) => (
                 <ModeButton key={m.id} active={mode === m.id} onClick={() => setMode(m.id)} label={m.label} text={m.text} />
