@@ -127,7 +127,7 @@ export function ToolsPanel({ appId, requirements, onChange }: Props) {
                   <button
                     onClick={() => setConfirming(tool.id)}
                     disabled={running}
-                    className="rounded-md bg-sky-300 px-2.5 py-1 text-xs font-semibold text-zinc-950 hover:bg-sky-200 disabled:opacity-40"
+                    className="rounded-md bg-[#a493ff] border-2 border-black px-2.5 py-1 text-xs font-semibold text-black hover:bg-[#b8aaff] disabled:opacity-40"
                   >
                     Install
                   </button>
@@ -151,7 +151,7 @@ export function ToolsPanel({ appId, requirements, onChange }: Props) {
                 <div className="flex gap-2">
                   <button
                     onClick={() => install(tool.id)}
-                    className="rounded-md bg-sky-300 px-2.5 py-1 font-semibold text-zinc-950 hover:bg-sky-200"
+                    className="rounded-md bg-[#a493ff] border-2 border-black px-2.5 py-1 font-semibold text-black hover:bg-[#b8aaff]"
                   >
                     Install {tool.label}
                   </button>

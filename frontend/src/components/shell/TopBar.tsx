@@ -50,6 +50,22 @@ function useClickAway(open: boolean, close: () => void) {
   return ref;
 }
 
+/** How much of the agent's limit is left, from the tightest usage window it reports.
+ *  null = the agent doesn't report it (yet): Claude only sends usage near a limit, Antigravity not at all. */
+export function creditsLeft(a: AgentStatus): { text: string; pct: number | null; detail: string } | null {
+  const acc = a.account;
+  if (!acc) return null;
+  if (acc.unlimited_credits) return { text: "∞", pct: null, detail: "Unlimited credits" };
+  const known = acc.usage.filter((u) => u.used_percent !== null);
+  if (known.length) {
+    const tight = known.reduce((m, u) => ((u.used_percent ?? 0) > (m.used_percent ?? 0) ? u : m));
+    const pct = Math.max(0, Math.round(100 - (tight.used_percent ?? 0)));
+    return { text: `${pct}%`, pct, detail: `${pct}% left of the ${tight.label.toLowerCase()}` };
+  }
+  if (acc.has_credits === false) return { text: "0%", pct: 0, detail: "No credits left" };
+  return null;
+}
+
 export function BrandGlyph() {
   return (
     <span className="brand-glyph" aria-hidden="true">
@@ -159,13 +175,21 @@ export function TopBar(p: Props) {
                 {p.agentsState.loading ? "Checking agents..." : "No agents"}
               </span>
             ) : (
-              shown.map((a) => (
-                <span key={a.id} className="agent-pill" title={a.name}>
-                  <span className="live-dot" data-live={isUsable(a)}
-                    style={{ ["--dot" as string]: isUsable(a) ? agentColor(a.id) : "var(--color-zinc-600)" }} />
-                  <span className="hide-md">{a.name}</span>
-                </span>
-              ))
+              shown.map((a) => {
+                const left = creditsLeft(a);
+                return (
+                  <span key={a.id} className="agent-pill" data-usable={isUsable(a)}
+                    style={{ ["--pill" as string]: agentColor(a.id) }}
+                    title={`${a.name}: ${left ? left.detail : "credits left not reported by this agent yet"}`}>
+                    <span className="live-dot" data-live={isUsable(a)}
+                      style={{ ["--dot" as string]: isUsable(a) ? "#111" : "var(--color-zinc-600)" }} />
+                    <span className="hide-md">{a.name}</span>
+                    <span className="agent-credit" data-low={left?.pct !== null && left?.pct !== undefined && left.pct <= 20}>
+                      {left ? `${left.text} left` : "– left"}
+                    </span>
+                  </span>
+                );
+              })
             )}
           </button>
           {agentsOpen && (

@@ -10,6 +10,7 @@ import type { AgentStatus, BrainTask, Difficulty, PlanStep, RunInfo, StepAssignm
 import { AcceptanceStatus, BudgetFields, TaskUsage } from "../TaskControls";
 import { isUsable } from "../../hooks/useAgents";
 import { runTitle, timeAgo } from "../../lib/events";
+import { roundLabel } from "../../lib/rounds";
 import { agentColor, tint } from "../../lib/theme";
 import { StatusBadge } from "../StatusBadge";
 import { ModelPicker } from "../ModelSelect";
@@ -287,6 +288,12 @@ export function BrainTaskView({ taskId, workspace, agents, onChanged, onDeleted,
             </span>
           </div>
 
+          <ol className="guide" aria-label="How to use this plan">
+            <li><span className="g-num">1</span><span><b>Check the steps</b>Click any step to change what the agent is told, or which agent and model does it.</span></li>
+            <li><span className="g-num">2</span><span><b>Run the plan</b>Agents work on a copy of your repo. Your own folder isn't touched.</span></li>
+            <li><span className="g-num">3</span><span><b>Keep or discard</b>At the end you see every change and the test result, then decide.</span></li>
+          </ol>
+
           {plan.problems.length > 0 && <Notice tone="bad" items={plan.problems} />}
           {plan.single && <Notice tone="warn" items={["This plan has only one real step, so running it with one agent is cheaper."]} />}
           {plan.routing_notes.length > 0 && <Notice tone="warn" items={plan.routing_notes} />}
@@ -300,7 +307,7 @@ export function BrainTaskView({ taskId, workspace, agents, onChanged, onDeleted,
                   {i > 0 && <span className="route-link" aria-hidden="true" />}
                   <div className="route-col">
                     <span className="route-col-label">
-                      {wave.length > 1 ? `${wave.length} at the same time` : i === 0 ? "First" : i === plan.waves.length - 1 ? "Last" : "Then"}
+                      {roundLabel(i, plan.waves.length, wave.length)}
                     </span>
                     {wave.map((id) => {
                       const st = steps.find((x) => x.id === id);
@@ -316,7 +323,10 @@ export function BrainTaskView({ taskId, workspace, agents, onChanged, onDeleted,
                           title="Edit this step"
                         >
                           <span className="route-node-top">
-                            <span className="type-tag" data-type={st.type}>{st.type}</span>
+                            <span className="flex items-center gap-2">
+                              <span className="route-num">{steps.findIndex((x) => x.id === id) + 1}</span>
+                              <span className="type-tag" data-type={st.type}>{st.type}</span>
+                            </span>
                             <span className="diff-dots" data-level={st.difficulty} aria-label={`${st.difficulty} step`}>
                               <i /><i /><i />
                             </span>
@@ -340,6 +350,7 @@ export function BrainTaskView({ taskId, workspace, agents, onChanged, onDeleted,
           )}
           {dirty && <p className="-mt-2 text-xs text-zinc-500">The map updates when you save.</p>}
 
+          <p className="route-col-label">Step details · click a step to open and edit it</p>
           <div className="step-list">
             {steps.map((s, i) => (
               <StepCard

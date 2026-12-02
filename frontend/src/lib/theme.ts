@@ -15,12 +15,12 @@ export const WORKSPACE_COLORS: Record<WorkspaceColor, string> = {
 };
 
 export const AGENT_COLORS: Record<string, string> = {
-  "claude-code": "#f2a65a",
-  codex: "#58e0c6",
-  antigravity: "#f47fb4",
+  "claude-code": "#ffb547",
+  codex: "#5ee0b8",
+  antigravity: "#ff8fc2",
 };
 
-export const agentColor = (id: string | null | undefined) => AGENT_COLORS[id ?? ""] ?? "#a898ff";
+export const agentColor = (id: string | null | undefined) => AGENT_COLORS[id ?? ""] ?? "#a493ff";
 export const wsColor = (c: WorkspaceColor | string | null | undefined) =>
   WORKSPACE_COLORS[(c ?? "sky") as WorkspaceColor] ?? WORKSPACE_COLORS.sky;
 

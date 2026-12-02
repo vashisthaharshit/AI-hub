@@ -4,10 +4,10 @@
 
 import { useEffect, useState } from "react";
 
-const BRAIN = "#a898ff";
-const CLAUDE = "#f2a65a";
-const CODEX = "#58e0c6";
-const ANTIGRAVITY = "#f47fb4";
+const BRAIN = "#a493ff";
+const CLAUDE = "#ffb547";
+const CODEX = "#5ee0b8";
+const ANTIGRAVITY = "#ff8fc2";
 
 const LINKS = [
   { id: "l1", d: "M260 180 C 250 120, 220 95, 175 82", color: BRAIN, dur: "2.8s" },
@@ -28,13 +28,13 @@ function Node({ x, y, color, label, sub, r = 26, icon }: {
 }) {
   return (
     <g transform={`translate(${x} ${y})`}>
-      <circle r={r + 16} fill={color} opacity={0.3} className="halo" />
-      <circle r={r + 5} fill="none" stroke={color} strokeOpacity={0.25} strokeWidth={1} />
-      <circle r={r} fill="#0b0f1f" stroke={color} strokeWidth={1.8} style={{ filter: `drop-shadow(0 0 10px ${color}aa)` }} />
-      <g color={color}>{icon}</g>
-      {/* a dark outline so links passing behind a label don't cut through it */}
-      <text y={r + 22} textAnchor="middle" paintOrder="stroke" stroke="#080b14" strokeWidth={4} strokeLinejoin="round" fill="#eef0f8" fontSize="13" fontWeight="650" fontFamily="Geist, sans-serif">{label}</text>
-      <text y={r + 38} textAnchor="middle" paintOrder="stroke" stroke="#080b14" strokeWidth={4} strokeLinejoin="round" fill="#7a83a3" fontSize="11" fontFamily="Geist, sans-serif">{sub}</text>
+      {/* a hard offset shadow, then the node: a solid color disc with a black edge */}
+      <circle r={r} cx={4} cy={4} fill="#1c1b19" />
+      <circle r={r} fill={color} stroke="#111" strokeWidth={3} />
+      <g color="#111">{icon}</g>
+      {/* a ground-colored outline so links passing behind a label don't cut through it */}
+      <text y={r + 22} textAnchor="middle" paintOrder="stroke" stroke="#3b3a36" strokeWidth={5} strokeLinejoin="round" fill="#f4efe6" fontSize="14" fontWeight="700" fontFamily="Space Grotesk, sans-serif">{label}</text>
+      <text y={r + 38} textAnchor="middle" paintOrder="stroke" stroke="#3b3a36" strokeWidth={5} strokeLinejoin="round" fill="#d0c9bb" fontSize="11" fontFamily="Space Mono, monospace">{sub}</text>
     </g>
   );
 }
@@ -66,24 +66,17 @@ export function Constellation() {
   return (
     <svg viewBox="40 20 430 345" className="constellation" role="img"
       aria-label="Your repo in the middle; the Brain plans the work and Claude Code, Codex and Antigravity do it">
-      <defs>
-        <radialGradient id="glow" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="#a898ff" stopOpacity=".22" />
-          <stop offset="100%" stopColor="#a898ff" stopOpacity="0" />
-        </radialGradient>
-      </defs>
-      <circle cx="260" cy="180" r="150" fill="url(#glow)" />
       {LINKS.map((l) => (
-        <path key={l.id} id={l.id} d={l.d} stroke={l.color} className={`flow ${l.id === "l6" || l.id === "l9" ? "flow-slow" : ""}`} opacity={0.55} />
+        <path key={l.id} id={l.id} d={l.d} stroke={l.color} className={`flow ${l.id === "l6" || l.id === "l9" ? "flow-slow" : ""}`} />
       ))}
       {!still && LINKS.map((l, i) => (
-        <circle key={l.id + "dot"} r="3" fill={l.color} style={{ filter: `drop-shadow(0 0 4px ${l.color})` }}>
+        <circle key={l.id + "dot"} r="5" fill={l.color} stroke="#111" strokeWidth={2}>
           <animateMotion dur={l.dur} repeatCount="indefinite" begin={`${i * 0.35}s`}>
             <mpath href={`#${l.id}`} />
           </animateMotion>
         </circle>
       ))}
-      <Node x={260} y={180} r={30} color="#eef0f8" label="Your repo" sub="one workspace" icon={icon.repo} />
+      <Node x={260} y={180} r={30} color="#ffffff" label="Your repo" sub="one workspace" icon={icon.repo} />
       <Node x={175} y={82} color={BRAIN} label="Brain" sub="plans the steps" icon={icon.brain} />
       <Node x={100} y={228} color={CLAUDE} label="Claude Code" sub="does a step" icon={icon.spark} />
       <Node x={405} y={150} color={CODEX} label="Codex" sub="does a step" icon={icon.hex} />

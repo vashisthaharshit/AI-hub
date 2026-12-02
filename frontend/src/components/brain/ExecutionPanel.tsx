@@ -8,6 +8,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { api, errorText } from "../../api/client";
 import type { AgentStatus, BrainAction, BrainTask, Evidence, MemoryNote, StepProgress } from "../../api/types";
 import { timeAgo } from "../../lib/events";
+import { roundLabel } from "../../lib/rounds";
 import { agentColor, tint } from "../../lib/theme";
 import { AgentActivityPanel } from "./AgentActivityPanel";
 
@@ -203,6 +204,12 @@ export function ExecutionPanel({ task, agents, onUpdate, onOpenRun }: Props) {
             {ex.baseline_tests === false && " The tests were already failing before the plan, so steps aren't judged by them."}
           </p>
         )}
+        {ex.state === "running" && (
+          <p className="hint-line">You can leave this page: the work keeps going. If a step needs you, it waits here and its dot in the sidebar turns orange.</p>
+        )}
+        {ex.state === "done" && (
+          <p className="hint-line">All steps are finished. Look through them below, then <b>Keep the work</b> (it goes to its own branch) or <b>Discard</b> it.</p>
+        )}
       </div>
       <AgentActivityPanel task={task} agents={agents} />
 
@@ -270,7 +277,7 @@ export function ExecutionPanel({ task, agents, onUpdate, onOpenRun }: Props) {
         {plan.waves.map((wave, i) => (
           <li key={i} className="timeline-wave">
             <p className="timeline-label">
-              {wave.length > 1 ? `${wave.length} steps at the same time` : i === 0 ? "First" : i === plan.waves.length - 1 ? "Last" : "Then"}
+              {roundLabel(i, plan.waves.length, wave.length)}
             </p>
             <div className={wave.length > 1 ? "grid gap-2 lg:grid-cols-2" : ""}>
               {wave.map((id) => {

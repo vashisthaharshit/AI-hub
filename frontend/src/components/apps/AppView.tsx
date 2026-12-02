@@ -198,7 +198,7 @@ export function AppView({ appId, agents, onChanged, onRemoved }: Props) {
             Finish setup: {setupView.missing.length} setting{setupView.missing.length > 1 ? "s" : ""} needed (like{" "}
             {setupView.setup.fields.find((f) => f.id === setupView.missing[0])?.label}).
           </span>
-          <button onClick={() => setTab("setup")} className="rounded-md bg-sky-300 px-2.5 py-1 text-xs font-semibold text-zinc-950">
+          <button onClick={() => setTab("setup")} className="rounded-md bg-[#a493ff] border-2 border-black px-2.5 py-1 text-xs font-semibold text-black">
             Open settings
           </button>
         </p>
@@ -210,7 +210,7 @@ export function AppView({ appId, agents, onChanged, onRemoved }: Props) {
             {missingTools.map((t) => t.label).join(", ")} {missingTools.length > 1 ? "are" : "is"} missing. The app
             may not work until {missingTools.length > 1 ? "they're" : "it's"} installed.
           </span>
-          <button onClick={() => setTab("setup")} className="rounded-md bg-amber-300 px-2.5 py-1 text-xs font-semibold text-zinc-950">
+          <button onClick={() => setTab("setup")} className="rounded-md bg-[#ffe14d] border-2 border-black px-2.5 py-1 text-xs font-semibold text-black">
             Install
           </button>
         </p>

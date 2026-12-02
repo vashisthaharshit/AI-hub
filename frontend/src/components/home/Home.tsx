@@ -44,7 +44,7 @@ export function Home({ agents, refreshKey, onOpen, onOpenApps }: Props) {
           <div className="enter mt-5 flex flex-wrap items-center gap-2" style={delay(2)}>
             {ready.length > 0 ? (
               ready.map((a) => (
-                <span key={a.id} className="agent-pill">
+                <span key={a.id} className="agent-pill" style={{ ["--pill" as string]: agentColor(a.id) }}>
                   <span className="live-dot" data-live="true" style={{ ["--dot" as string]: agentColor(a.id) }} />
                   {a.name} is ready
                 </span>

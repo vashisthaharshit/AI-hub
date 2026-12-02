@@ -117,7 +117,7 @@ export function CommandCard({ appId, command: c, form, highlighted, busy, onRun 
           onClick={() => (c.kind === "danger" || c.money ? setConfirming(true) : void start())}
           disabled={busy || starting || missing.length > 0 || confirming}
           title={busy ? "This app is already running something" : undefined}
-          className="rounded-md bg-sky-300 px-3 py-1 text-xs font-semibold text-zinc-950 hover:bg-sky-200 disabled:bg-zinc-800 disabled:font-normal disabled:text-zinc-500"
+          className="rounded-md bg-[#a493ff] border-2 border-black px-3 py-1 text-xs font-semibold text-black hover:bg-[#b8aaff] disabled:bg-zinc-800 disabled:font-normal disabled:text-zinc-500"
         >
           {starting ? "Starting..." : "Run"}
         </button>

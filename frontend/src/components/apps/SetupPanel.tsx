@@ -179,7 +179,7 @@ export function SetupPanel({ appId, view, onSaved }: Props) {
         <button
           onClick={save}
           disabled={busy || (!changed && view.saved)}
-          className="rounded-md bg-sky-300 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-sky-200 disabled:opacity-40"
+          className="rounded-md bg-[#a493ff] border-2 border-black px-3 py-1.5 text-xs font-semibold text-black hover:bg-[#b8aaff] disabled:opacity-40"
         >
           {busy ? "Saving..." : "Save settings"}
         </button>
