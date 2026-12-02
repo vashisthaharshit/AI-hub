@@ -105,6 +105,7 @@ from aihub.models import (
 from aihub.runner import RunError, RunManager
 from aihub.secrets_store import UnavailableStore, default_store
 from aihub.summarizer import HTTP_PROVIDERS, Summarizer, SummaryError
+from aihub.usage import BudgetExceeded
 from aihub.workspaces import WorkspaceError
 
 
@@ -167,7 +168,7 @@ async def _call(coro):
         return await coro
     except KeyError as exc:
         raise HTTPException(404, exc.args[0] if exc.args else "Not found") from None
-    except (RunError, worktree.GitError, apps.AppError, tools.InstallError, GuideError, app_files.UploadError, folder_picker.PickerError, SetupError,
+    except (BudgetExceeded, RunError, worktree.GitError, apps.AppError, tools.InstallError, GuideError, app_files.UploadError, folder_picker.PickerError, SetupError,
             app_running.AppRunError, BrainError, WorkspaceError) as exc:
         raise HTTPException(400, str(exc)) from None
 

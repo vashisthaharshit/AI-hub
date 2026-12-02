@@ -7,6 +7,7 @@
 import { useEffect, useState } from "react";
 import { api, errorText } from "../../api/client";
 import type { AgentStatus, BrainTask, Difficulty, PlanStep, RunInfo, StepAssignment, StepType, Workspace } from "../../api/types";
+import { AcceptanceStatus, BudgetFields, TaskUsage } from "../TaskControls";
 import { isUsable } from "../../hooks/useAgents";
 import { runTitle, timeAgo } from "../../lib/events";
 import { agentColor, tint } from "../../lib/theme";
@@ -39,6 +40,8 @@ export function BrainTaskView({ taskId, workspace, agents, onChanged, onDeleted,
   const [runs, setRuns] = useState<RunInfo[]>([]);
   const [runsVersion, setRunsVersion] = useState(0);
   const [openSteps, setOpenSteps] = useState<Record<string, boolean>>({});
+  const [budgetDraft, setBudgetDraft] = useState<NonNullable<BrainTask["controls"]>["budget"] | null>(null);
+  useEffect(() => setBudgetDraft(null), [taskId]);
 
   // Runs this task started. They stay here (not in Manual) unless moved.
   useEffect(() => {
@@ -166,6 +169,25 @@ export function BrainTaskView({ taskId, workspace, agents, onChanged, onDeleted,
         </div>
         <h2 className="bt-title">{task.request}</h2>
         {task.triage.reasons.length > 0 && <p className="bt-reasons">{task.triage.reasons.join(". ")}</p>}
+        <AcceptanceStatus controls={task.controls} result={task.execution?.acceptance} />
+        <TaskUsage usage={task.usage} />
+        {task.plan && !task.execution && task.controls?.budget.max_calls != null &&
+          task.plan.steps.length + Object.values(task.usage ?? {}).reduce((total, row) => total + row.calls, 0)
+            > task.controls.budget.max_calls && (
+            <p className="my-2 text-xs text-amber-300">This plan needs more invocations than remain in the task budget.</p>
+          )}
+        {task.execution?.state !== "running" && task.execution?.state !== "waiting" && (
+          <details className="my-2 rounded border border-zinc-800 p-3 text-xs" key={task.id}>
+            <summary className="cursor-pointer">Edit budget</summary>
+            <form className="mt-3 grid gap-2" onSubmit={(e) => {
+              e.preventDefault();
+              if (budgetDraft) void act("budget", () => api.editBrainTask(task.id, { budget: budgetDraft }));
+            }}>
+              <BudgetFields value={budgetDraft ?? task.controls?.budget ?? {}} onChange={setBudgetDraft} />
+              <button type="submit" className="workspace-button justify-self-start" disabled={!budgetDraft || dirty || busy !== null}>Save budget</button>
+            </form>
+          </details>
+        )}
 
         {!executing && (
           <div className="bt-controls">

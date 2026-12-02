@@ -98,7 +98,7 @@ export const api = {
     request<BrainTask>("/api/brain/tasks", { method: "POST", body: JSON.stringify(body) }),
   planBrainTask: (id: string, body: { answers?: string[]; skip_questions?: boolean }) =>
     request<BrainTask>(`/api/brain/tasks/${id}/plan`, { method: "POST", body: JSON.stringify(body) }),
-  editBrainTask: (id: string, body: { steps?: PlanStep[]; mode?: BrainMode; approval?: "all" | "each"; reroute?: boolean }) =>
+  editBrainTask: (id: string, body: { steps?: PlanStep[]; mode?: BrainMode; approval?: "all" | "each"; reroute?: boolean; budget?: NonNullable<BrainCreate["controls"]>["budget"] }) =>
     request<BrainTask>(`/api/brain/tasks/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   brainSettings: () => request<BrainSettings>("/api/settings/brain"),
   saveBrainSettings: (body: BrainSettings) =>

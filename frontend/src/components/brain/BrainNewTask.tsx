@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { api, errorText } from "../../api/client";
 import type { BrainMode, BrainTask, Workspace } from "../../api/types";
+import { AcceptanceFields, BudgetFields, emptyControls } from "../TaskControls";
 
 export const MODES: { id: BrainMode; label: string; text: string }[] = [
   { id: "cheapest", label: "Cheapest", text: "Smallest models that can do each step" },
@@ -24,6 +25,7 @@ interface Props {
 
 export function BrainNewTask({ workspace, onCreated }: Props) {
   const [request, setRequest] = useState("");
+  const [controls, setControls] = useState(emptyControls);
   const [testCommand, setTestCommand] = useState(workspace.test_command ?? "");
   const [mode, setMode] = useState<BrainMode | "">(""); // "" = default from Settings
   const [approval, setApproval] = useState<"all" | "each">("all");
@@ -43,6 +45,7 @@ export function BrainNewTask({ workspace, onCreated }: Props) {
       const task = await api.createBrainTask({
         workspace_id: workspace.id,
         request: request.trim(),
+        controls,
         test_command: testCommand.trim() || null,
         mode: mode || null,
         approval,
@@ -110,6 +113,14 @@ export function BrainNewTask({ workspace, onCreated }: Props) {
             />
             <span className="text-xs text-zinc-500">Checks each step's work and the combined result. From this workspace's settings.</span>
           </label>
+
+          <details className="rounded-lg border border-zinc-800 p-3 text-sm">
+            <summary className="cursor-pointer">Acceptance and budget</summary>
+            <div className="mt-3 grid gap-4">
+              <AcceptanceFields value={controls} onChange={setControls} />
+              <BudgetFields value={controls.budget} onChange={(budget) => setControls({ ...controls, budget })} />
+            </div>
+          </details>
 
           <fieldset className="flex flex-col gap-1.5">
             <legend className="mb-1.5 text-sm font-medium">Cost vs quality</legend>

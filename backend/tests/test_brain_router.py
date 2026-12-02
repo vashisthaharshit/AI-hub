@@ -8,6 +8,17 @@ from aihub.models import (
 EFFORTS = ["low", "medium", "high", "xhigh"]
 
 
+def test_router_prefers_lower_cost_per_verified_pass_with_equal_reliability():
+    from aihub.brain import learning
+
+    stats = {("build", "easy", "small"): (8, 9), ("build", "easy", "medium"): (9, 10)}
+    costs = {("build", "easy", "small"): 0.12, ("build", "easy", "medium"): 0.06}
+    tier, reason = learning.lower_verified_cost(0, "build", "easy", stats, costs)
+    assert tier == 1 and "cost less per verified pass" in reason
+    stats[("build", "easy", "medium")] = (7, 10)
+    assert learning.lower_verified_cost(0, "build", "easy", stats, costs) == (0, None)
+
+
 def claude(used=None, hidden=()):
     return AgentStatus(
         id="claude-code", name="Claude Code", state="ready", hidden_models=list(hidden),

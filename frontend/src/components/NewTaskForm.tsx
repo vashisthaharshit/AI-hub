@@ -4,6 +4,7 @@
 import { useState, type FormEvent } from "react";
 import { api, errorText } from "../api/client";
 import type { AgentStatus, RunInfo, Workspace } from "../api/types";
+import { AcceptanceFields, emptyControls } from "./TaskControls";
 import { isUsable } from "../hooks/useAgents";
 import { agentColor, tint } from "../lib/theme";
 import { ModelPicker } from "./ModelSelect";
@@ -30,6 +31,7 @@ export function NewTaskForm({ workspace, agents, onCreated, onWorkspaceChanged }
   const usable = agents.filter(isUsable);
   const [agentId, setAgentId] = useState("");
   const [prompt, setPrompt] = useState("");
+  const [controls, setControls] = useState(emptyControls);
   const [testCommand, setTestCommand] = useState(workspace.test_command ?? "");
   const [supervised, setSupervised] = useState(false);
   const [model, setModel] = useState(""); // "" = agent default
@@ -57,6 +59,7 @@ export function NewTaskForm({ workspace, agents, onCreated, onWorkspaceChanged }
         repo_path: workspace.repo_path,
         workspace_id: workspace.id,
         prompt: prompt.trim(),
+        controls,
         supervised: canSupervise && supervised,
         test_command: test || null,
         model: model || null,
@@ -139,6 +142,7 @@ export function NewTaskForm({ workspace, agents, onCreated, onWorkspaceChanged }
           <details className="group rounded-lg border border-zinc-800 px-3 py-2">
             <summary className="text-sm text-zinc-300">More options</summary>
             <div className="mt-3 grid gap-3 pb-1">
+              <AcceptanceFields value={controls} onChange={setControls} />
               <label className="flex flex-col gap-1.5">
                 <span className="text-sm font-medium">Test command</span>
                 <input

@@ -6,7 +6,7 @@ with a clear error instead of crashing deep inside the code.
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 # ---------- Agents ----------
 
@@ -112,6 +112,48 @@ class RunResult(BaseModel):
     num_turns: int | None = None
 
 
+class TaskBudget(BaseModel):
+    max_calls: int | None = Field(default=None, ge=1)
+    max_seconds: int | None = Field(default=None, ge=1)
+    max_usd: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+
+class TaskControls(BaseModel):
+    criteria: list[str] = Field(default_factory=list, max_length=12)
+    acceptance_command: str | None = Field(default=None, max_length=2000)
+    require_regression: bool = False
+    budget: TaskBudget = Field(default_factory=TaskBudget)
+
+    @field_validator("acceptance_command")
+    @classmethod
+    def clean_command(cls, value: str | None) -> str | None:
+        return (value or "").strip() or None
+
+    @model_validator(mode="after")
+    def regression_requires_command(self):
+        if self.require_regression and not self.acceptance_command:
+            raise ValueError("Regression verification needs an acceptance command.")
+        return self
+
+
+class AcceptanceResult(BaseModel):
+    passed: bool
+    baseline_exit: int | None = None
+    exit_code: int
+    output: str
+
+
+class UsageTotals(BaseModel):
+    calls: int = 0
+    pending: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    reported_usd: float = 0
+    calls_with_cost: int = 0
+    calls_with_tokens: int = 0
+    seconds: float = 0
+
+
 class RunMetrics(BaseModel):
     """Measured by AI-Hub itself after each turn, the same way for every agent."""
 
@@ -123,6 +165,7 @@ class RunMetrics(BaseModel):
     tests_passed: bool | None = None   # None = no test command
     test_exit_code: int | None = None
     test_duration_ms: int | None = None
+    acceptance: AcceptanceResult | None = None
     test_output: str | None = None     # last part of the output
 
 
@@ -138,6 +181,7 @@ class RunCreate(BaseModel):
     workspace_id: str | None = None    # the workspace this chat belongs to
     brain_task_id: str | None = None   # started from a Brain task: listed there, not in Manual
     prompt: str = Field(min_length=1)
+    controls: TaskControls = Field(default_factory=TaskControls)
     supervised: bool = False           # ask before each edit / command
     test_command: str | None = None    # e.g. "pytest -q"; run after each turn
     model: str | None = None           # None = the agent's default model
@@ -222,6 +266,8 @@ class RunInfo(BaseModel):
     agent_id: str
     repo_path: str
     prompt: str
+    controls: TaskControls = Field(default_factory=TaskControls)
+    usage: dict[str, UsageTotals] = Field(default_factory=dict)
     state: RunState
     created_at: str
     branch: str | None = None
@@ -595,6 +641,8 @@ class BrainTask(BaseModel):
     workspace_id: str | None = None
     repo_path: str
     request: str
+    controls: TaskControls = Field(default_factory=TaskControls)
+    usage: dict[str, UsageTotals] = Field(default_factory=dict)
     test_command: str | None = None
     mode: BrainMode = "balanced"
     approval: Literal["all", "each"] = "all"   # run the whole plan, or approve before each step
@@ -616,6 +664,7 @@ class BrainCreate(BaseModel):
     workspace_id: str | None = None            # the usual way: the workspace's repo is used
     repo_path: str | None = None               # or a repo folder directly
     request: str = Field(min_length=1)
+    controls: TaskControls = Field(default_factory=TaskControls)
     test_command: str | None = None
     mode: BrainMode | None = None              # None = the default from Settings
     approval: Literal["all", "each"] = "all"
@@ -632,6 +681,7 @@ class BrainTaskEdit(BaseModel):
     mode: BrainMode | None = None
     approval: Literal["all", "each"] | None = None
     reroute: bool = False                      # pick agents again for every step (drops your own picks)
+    budget: TaskBudget | None = None
 
 
 class BrainSettings(BaseModel):
@@ -711,6 +761,8 @@ class BrainExecution(BaseModel):
     baseline_tests: bool | None = None              # did the tests pass before any step? (None = no test command)
     final_tests: bool | None = None
     final_test_output: str | None = None
+    acceptance_baseline_exit: int | None = None
+    acceptance: AcceptanceResult | None = None
     waiting_for: Literal["approve", "failure", "conflict"] | None = None
     waiting_steps: list[str] = Field(default_factory=list)
     message: str | None = None                      # what's happening, or what's needed, in plain words

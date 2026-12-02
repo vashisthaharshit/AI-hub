@@ -172,19 +172,19 @@ flowchart LR
     P --> RT["🧭 Router<br/>agent + model + effort per step"]
     RT --> RUN["▶️ Run<br/>steps, parallel where safe"]
     RUN --> CK{"✅ Check"}
-    CK -- fails --> UP["⬆️ Retry once with<br/>a stronger model"] --> CK
+    CK -- fails --> UP["Retry with the failure details<br/>and escalate if warranted"] --> CK
     CK -- passes --> MG["🔀 Merge + tests<br/>+ review"]
     MG --> K["👀 You: Keep or Discard"]
 ```
 
-- **Triage** uses simple rules first (free and instant). Only when they aren't sure does it ask the cheapest
+- **Triage** uses simple rules first (free and instant), including focused fixes that ask for a regression test. Only when the rules aren't sure does it ask the cheapest
   model available. When still unsure it runs the job directly: you can always click **Plan it instead**.
 - **The planner** is a cheap model that reads a short summary of your repo made by code, not the whole repo,
   plus facts from the **code graph** about the code your request touches (real paths, sizes, who depends on
   what, which tests exist). AI-Hub then checks the plan itself: steps that run at the same time never touch the
   same files, a wrong file path is corrected, a step that touches many or widely used files can't stay "easy",
-  every step says how to check it worked (often with a **check command** AI-Hub runs), and a final **review**
-  step is added for a second pair of eyes.
+  and every step says how to check it worked (often with a **check command** AI-Hub runs). A focused, small
+  step with a required check can run on its own in Balanced or Cheapest mode. Other plans get a final **review**.
 - **The router** chooses for each step, with the reason shown:
 
   | | Easy step | Medium step | Hard step |
@@ -201,7 +201,8 @@ Steps that run at the same time each get their own copy and are merged afterward
 an agent combines them. A step is checked when it finishes: no error, not blocked, the tests pass (if they passed
 before the plan), something actually changed, the code compiles, no tests were deleted or skipped, and its check
 command (if it has one) passes. Each passed step shows how it was checked: **verified** (its check passed, or the
-tests passed with new tests), **tests passed**, or **agent's word only**. A failed check gets **one retry with a stronger model**; after that the Brain asks you: try again,
+tests passed with new tests), **tests passed**, or **agent's word only**. A specific check failure gets one focused retry in the same session.
+Other first failures can get a stronger model. After that the Brain asks whether to try again,
 skip, or stop. With **Approve each step** it pauses before every step so you can change the brief.
 When everything is done you see all the changes and the test result, then **Keep** (the branch stays; merge it with
 `git merge aihub/brain-<task>`) or **Discard**.
@@ -217,6 +218,21 @@ changed files. Notes from kept tasks stay for future tasks, marked
 **Learning.** Every step's result is saved. When a smaller model reliably passes a kind of step, the router uses
 it (cheaper); when a model keeps failing one, it picks a bigger one. Only passes with real evidence count (a check
 command or the tests passed), so it doesn't learn from steps nobody checked. See it in **Settings → Brain: what it learned**.
+
+**Acceptance and budgets.** In Brain and Manual, add a list of requirements and an optional acceptance command.
+A configured command must pass before you can keep the work. For a regression check, supply a command that
+returns exit code 1 on the starting commit and 0 after the fix. The task view records both results. Brain also
+lets you cap invocations, total elapsed time from the first invocation or plan start, and reported USD. The USD
+limit is checked between invocations, so an individual call can go over it. If prices are missing, set an
+invocation limit. Stop a plan before editing its budget. Usage is shown by phase where the provider reports it.
+
+**Repeatable benchmarks.** Run `backend/scripts/benchmark_workflows.py` from Python 3.11+ with
+`--scratch backend/.pytest_cache/benchmark --agent claude-code --model haiku --repeat 3`. Repeated runs vary order
+using the same seed. The JSONL summary includes cost per successful task when every trial reports a cost.
+Use `--repo <local-repo> --manifest <cases.json>` to benchmark your own committed project. The manifest contains
+`test_command` and `tasks`. Each named task defines `prompt`, `allowed_paths`, and `checks` as a list of argv arrays.
+For example, one check is `["python", "-m", "pytest", "tests/test_cart.py", "-q"]`. Paths ending in `/` allow
+changes under that directory. Each trial clones the same starting commit into a temporary folder.
 
 Runs started by a Brain task stay in Brain; **Move to Manual** brings one over to keep chatting with it there.
 
@@ -327,7 +343,7 @@ Adding an agent = one adapter file in [`backend/aihub/agents/`](backend/aihub/ag
 - [x] **Brain: router.** Agent, model and effort per step (Cheapest / Balanced / Best)
 - [x] **Brain: run the plan.** Steps one after another, with briefs, checks and "approve each step"
 - [x] **Brain: parallel steps.** Separate worktrees, merge (conflicts fixed by an agent), a review step, then Keep or Discard
-- [x] **Brain: step up on failure.** A failed step is retried once with a stronger model, then you decide
+- [x] **Brain: retry by failure type.** A targeted check failure stays in the same session. Other failures can step up, then you decide
 - [x] **Project memory.** Agents look things up (notes, where code lives) instead of re-exploring the repo
 - [x] **Learning from history.** The router learns which model sizes pass which kinds of steps
 - [x] **Antigravity CLI.** A third agent, in Manual and in the Brain (router sizes, project memory)

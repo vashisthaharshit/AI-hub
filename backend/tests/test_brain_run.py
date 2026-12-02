@@ -70,6 +70,8 @@ class Scripted(AgentAdapter):
         if attempt.get("error"):   # the agent's process fails, e.g. its AI service is busy
             yield AgentEvent(kind="error", data={"message": attempt["error"]})
             return
+        if attempt.get("tool_error"):
+            yield AgentEvent(kind="tool_result", data={"is_error": True, "output": attempt["tool_error"]})
         for rel, text in (attempt.get("files") or {}).items():
             path = workdir / rel
             if text is None:

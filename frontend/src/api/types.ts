@@ -71,6 +71,37 @@ export interface RunResult {
   num_turns: number | null;
 }
 
+export interface TaskBudget {
+  max_calls?: number;
+  max_seconds?: number;
+  max_usd?: number;
+}
+
+export interface TaskControls {
+  criteria: string[];
+  acceptance_command: string | null;
+  require_regression: boolean;
+  budget: TaskBudget;
+}
+
+export interface AcceptanceResult {
+  passed: boolean;
+  baseline_exit: number | null;
+  exit_code: number;
+  output: string;
+}
+
+export interface UsageTotals {
+  calls: number;
+  pending: number;
+  input_tokens: number;
+  output_tokens: number;
+  reported_usd: number;
+  calls_with_cost: number;
+  calls_with_tokens: number;
+  seconds: number;
+}
+
 export interface RunMetrics {
   files_changed: number;
   lines_added: number;
@@ -81,6 +112,7 @@ export interface RunMetrics {
   test_exit_code: number | null;
   test_duration_ms: number | null;
   test_output: string | null;
+  acceptance?: AcceptanceResult | null;
 }
 
 export type RunState = "pending" | "running" | "succeeded" | "failed" | "cancelled";
@@ -91,6 +123,8 @@ export interface RunInfo {
   agent_id: string;
   repo_path: string;
   prompt: string;
+  controls?: TaskControls;
+  usage?: Record<string, UsageTotals>;
   state: RunState;
   created_at: string;
   branch: string | null;
@@ -129,6 +163,7 @@ export interface RunCreate {
   agent_id: string;
   repo_path: string;
   prompt: string;
+  controls?: TaskControls;
   supervised: boolean;
   test_command: string | null;
   model: string | null;
@@ -469,6 +504,8 @@ export interface BrainTask {
   workspace_id: string | null;
   repo_path: string;
   request: string;
+  controls?: TaskControls;
+  usage?: Record<string, UsageTotals>;
   test_command: string | null;
   mode: BrainMode;
   approval: "all" | "each";
@@ -487,6 +524,7 @@ export interface BrainCreate {
   workspace_id?: string | null;
   repo_path?: string | null;
   request: string;
+  controls?: TaskControls;
   test_command?: string | null;
   mode?: BrainMode | null;
   approval?: "all" | "each";
@@ -550,6 +588,8 @@ export interface BrainExecution {
   baseline_tests: boolean | null;
   final_tests: boolean | null;
   final_test_output: string | null;
+  acceptance?: AcceptanceResult | null;
+  acceptance_baseline_exit?: number | null;
   waiting_for: "approve" | "failure" | "conflict" | null;
   waiting_steps: string[];
   message: string | null;

@@ -17,6 +17,7 @@ import { agentColor } from "../lib/theme";
 import { ActivityItem } from "./ActivityItem";
 import { ModelPicker } from "./ModelSelect";
 import { StatusBadge } from "./StatusBadge";
+import { AcceptanceStatus, TaskUsage } from "./TaskControls";
 
 // Lazy: Monaco is only downloaded when the Changes tab is first opened.
 const DiffViewer = lazy(() => import("./DiffViewer"));
@@ -153,6 +154,8 @@ export function RunView({ runId, agents, onChanged, onDeleted, onBack, backLabel
           </div>
 
           {run?.outcome && <OutcomeBanner run={run} />}
+          <AcceptanceStatus controls={run?.controls} result={run?.metrics?.acceptance} />
+          <TaskUsage usage={run?.usage} />
 
           <nav className="tabs" aria-label="Run views">
             {(["activity", "changes"] as const).map((t) => (

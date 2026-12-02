@@ -72,6 +72,10 @@ def rule_triage(request: str) -> tuple[str, list[str]]:
     if words <= 12 and not big and any(text.startswith(w) for w in FIX_WORDS):
         score -= 1
         reasons.append("a short fix")
+    elif (score == 0 and words <= 45 and text.startswith("fix ") and not big and not items
+          and len(files) <= 1 and len(set(areas) - {"tests"}) <= 1):
+        score -= 1
+        reasons.append("one focused fix, including its regression test")
 
     if score >= 3:
         return "big", reasons

@@ -233,9 +233,10 @@ class CodeIndex:
     def __init__(self) -> None:
         self._files: dict[str, dict[str, tuple[float, list[Symbol], str]]] = {}  # folder -> path -> (mtime, symbols, text)
 
-    def _load(self, folder: Path) -> dict[str, tuple[float, list[Symbol], str]]:
+    def _load(self, folder: Path, file_paths: list[str] | None = None) -> dict[str, tuple[float, list[Symbol], str]]:
         cache = self._files.setdefault(str(folder), {})
-        current = [f for f in list_files(folder) if Path(f).suffix in CODE_EXTS][:MAX_CODE_FILES]
+        files = file_paths if file_paths is not None else list_files(folder)
+        current = [f for f in files if Path(f).suffix in CODE_EXTS][:MAX_CODE_FILES]
         for gone in set(cache) - set(current):
             del cache[gone]
         for rel in current:

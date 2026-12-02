@@ -13,7 +13,7 @@ import asyncio
 import uuid
 from pathlib import Path
 
-from aihub import workspaces, worktree
+from aihub import checks, workspaces, worktree
 from aihub.agents.registry import AgentRegistry
 from aihub.apps.guide import pick_writer
 from aihub.brain import learning, planner, router, triage
@@ -24,6 +24,7 @@ from aihub.models import (
     BrainCreate, BrainPlan, BrainPlanRequest, BrainSettings, BrainTask, BrainTaskEdit, PlanStep, TriageResult,
 )
 from aihub.summarizer import Summarizer, SummaryError
+from aihub.usage import BudgetExceeded, Meter
 
 PLAN_TOKENS = 2000
 TRIAGE_TOKENS = 150
@@ -61,14 +62,17 @@ class Brain:
         easy step (Balanced -> a small model); one the user chose to run
         directly although it looked big is a medium step."""
         agents = await self.registry.scan(False, self.db.hidden_models())
+        history = self.db.step_stats()
+        stats = learning.load(self.db, history)
+        costs = learning.costs_per_verified_pass(history)
         if task.state == "direct":
             difficulty = "medium" if task.triage.how == "user" else "easy"
             step = PlanStep(id="task", title="The whole task", type="build", difficulty=difficulty,
                             brief=task.request, done_when="The task is done.")
-            router.route(BrainPlan(steps=[step], waves=[["task"]]), agents, task.mode, learning.load(self.db))
+            router.route(BrainPlan(steps=[step], waves=[["task"]]), agents, task.mode, stats, costs)
             task.direct = step.assignment
         elif task.plan:
-            task.plan.routing_notes = router.route(task.plan, agents, task.mode, learning.load(self.db))
+            task.plan.routing_notes = router.route(task.plan, agents, task.mode, stats, costs)
 
     async def _writer(self):
         settings = await pick_writer(self.summarizer, self.registry, self.db.hidden_models())
@@ -77,10 +81,12 @@ class Brain:
                              "or set a summary model in Settings.")
         return settings
 
-    async def _ask(self, instructions: str, text: str, max_tokens: int) -> tuple[str, str]:
+    async def _ask(self, instructions: str, text: str, max_tokens: int, meter: Meter, stage: str) -> tuple[str, str]:
+        meter.admit(2)  # leave an invocation available for the worker
         settings = await self._writer()
         try:
-            answer = await self.summarizer.complete(instructions, text, settings, max_tokens)
+            answer = await meter.summarize(stage, lambda: self.summarizer.complete(
+                instructions, text, settings, max_tokens))
         except SummaryError as exc:
             raise BrainError(f"The planner couldn't answer: {exc}") from None
         return answer, self.summarizer.describe(settings)
@@ -94,18 +100,19 @@ class Brain:
     def _save(self, task: BrainTask) -> BrainTask:
         task.updated_at = now_iso()
         self.db.save_brain_task(task)
+        task.usage = Meter(self.db, task.id).totals()
         return task
 
     # ---------- triage ----------
 
-    async def triage(self, request: str) -> TriageResult:
+    async def triage(self, request: str, meter: Meter) -> TriageResult:
         size, reasons = triage.rule_triage(request)
         if size != "unsure":
             return TriageResult(size=size, how="rules", reasons=reasons)
         try:
-            answer, _ = await self._ask(triage.AI_INSTRUCTIONS, request, TRIAGE_TOKENS)
+            answer, _ = await self._ask(triage.AI_INSTRUCTIONS, request, TRIAGE_TOKENS, meter, "triage")
             parsed = triage.parse_ai_answer(answer)
-        except BrainError:
+        except (BrainError, BudgetExceeded):
             parsed = None
         if parsed:
             return TriageResult(size=parsed[0], how="ai", reasons=[parsed[1]] if parsed[1] else reasons)
@@ -129,20 +136,24 @@ class Brain:
         except worktree.GitError as exc:
             raise BrainError(f"That folder isn't a Git repository: {exc}") from None
         ws = workspaces.ensure_for_repo(self.db, str(repo))
+        task_id = uuid.uuid4().hex[:12]
         if req.plan is None:
-            found = await self.triage(req.request)
+            found = await self.triage(req.request, Meter(self.db, task_id, req.controls.budget))
         else:
             found = TriageResult(size="big" if req.plan else "small", how="user",
                                  reasons=["you chose to plan it" if req.plan else "you chose to run it directly"])
         now = now_iso()
         task = BrainTask(
-            id=uuid.uuid4().hex[:12], workspace_id=ws.id, repo_path=str(repo), request=req.request.strip(),
+            id=task_id, workspace_id=ws.id, repo_path=str(repo), request=req.request.strip(), controls=req.controls,
             test_command=(req.test_command or ws.test_command or "").strip() or None, mode=req.mode or self.default_mode(),
             approval=req.approval, state="direct", triage=found, created_at=now, updated_at=now,
         )
         if found.size == "big":
             self._save(task)
-            return await self.plan(task.id, BrainPlanRequest())
+            try:
+                return await self.plan(task.id, BrainPlanRequest())
+            except BudgetExceeded as exc:
+                task.triage.reasons.append(str(exc))
         await self.route(task)
         return self._save(task)
 
@@ -161,14 +172,22 @@ class Brain:
                     learning.count_override(self.db, "small_to_plan")
                 task.triage = TriageResult(size="big", how="user", reasons=["you chose to plan it"])
             digest = await asyncio.to_thread(repo_digest, Path(task.repo_path))
-            facts = await self._code_facts(task)
+            facts = await self._code_facts(task, sorted(digest.files))
+            meter = Meter(self.db, task.id, task.controls.budget)
 
             problems: list[str] | None = None
             for attempt in range(2):   # one retry if the plan has problems
                 text = planner.planner_input(task.request, digest.text, task.test_command,
                                              task.questions if final else [], task.answers if final else [],
                                              problems, code_facts=facts)
-                answer, made_by = await self._ask(planner.INSTRUCTIONS, text, PLAN_TOKENS)
+                criteria = checks.acceptance_brief(task.controls)
+                if criteria:
+                    text += "\n\n" + criteria
+                if meter.budget.max_calls is not None:
+                    remaining = meter.budget.max_calls - sum(row.calls for row in meter.totals().values()) - 1
+                    text += (f"\n\nAfter this planning call, at most {remaining} agent invocations remain. "
+                             "Prefer a single cohesive work step when it can meet the requirements.")
+                answer, made_by = await self._ask(planner.INSTRUCTIONS, text, PLAN_TOKENS, meter, "planning")
                 try:
                     data = planner.parse(answer)
                     questions = [] if final else planner.questions_of(data)
@@ -177,7 +196,7 @@ class Brain:
                         return self._save(task)
                     steps = planner.steps_of(data)
                     signals = await self._signals(task, steps)
-                    plan = planner.build_plan(steps, made_by, signals=signals)
+                    plan = planner.build_plan(steps, made_by, signals=signals, proportional=task.mode != "best")
                 except planner.PlanError as exc:
                     if attempt == 0:
                         problems = [str(exc)]
@@ -190,11 +209,12 @@ class Brain:
             await self.route(task)
             return self._save(task)
 
-    async def _code_facts(self, task: BrainTask) -> str | None:
+    async def _code_facts(self, task: BrainTask, file_paths: list[str]) -> str | None:
         """Facts about the code the request seems to touch (never breaks planning)."""
         query = " ".join([task.request, *task.answers])
         try:
-            return await asyncio.to_thread(self.graph.planner_facts, Path(task.repo_path), query) or None
+            return await asyncio.to_thread(self.graph.planner_facts, Path(task.repo_path), query,
+                                           file_paths=file_paths) or None
         except Exception:  # noqa: BLE001 - a repo the graph can't read just plans without facts
             return None
 
@@ -215,11 +235,21 @@ class Brain:
             task.mode = req.mode
         if req.approval:
             task.approval = req.approval
-        if req.steps is not None:
+        if req.budget is not None:
+            if task.execution and task.execution.state in ("running", "waiting"):
+                raise BrainError("Stop the task before changing its budget.")
+            task.controls.budget = req.budget
+            if req.steps is None and not req.reroute and req.mode is None:
+                return self._save(task)
+        add_review = (req.mode == "best" and task.execution is None and task.plan
+                      and len(task.plan.steps) == 1 and task.plan.single)
+        if req.steps is not None or add_review:
             if not task.plan:
                 raise BrainError("This task has no plan to edit yet.")
             made_by = task.plan.made_by
-            task.plan = planner.build_plan([s.model_copy() for s in req.steps], made_by)
+            steps = [s.model_copy(deep=True) for s in (req.steps if req.steps is not None else task.plan.steps)]
+            signals = await self._signals(task, steps)
+            task.plan = planner.build_plan(steps, made_by, signals=signals, proportional=task.mode != "best")
         if task.plan and req.reroute:
             for s in task.plan.steps:
                 s.assignment = None

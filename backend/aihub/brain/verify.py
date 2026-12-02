@@ -117,7 +117,8 @@ async def free_checks(folder: Path, base: str, step_type: str, planned: list[str
     result = FreeCheck()
     try:
         status, added = await _changes(folder, base)
-    except worktree.GitError:
+    except worktree.GitError as exc:
+        result.problems.append(f"couldn't inspect the step's changes: {exc}")
         return result
     result.changed = sorted(status)
     if step_type in CHANGING_TYPES and not status:
@@ -173,6 +174,11 @@ def provider_busy(error: str) -> bool:
     The Brain retries those with the same model after a pause instead of stepping up, and
     doesn't count them in learning: they say nothing about whether the model can do the step."""
     return bool(_BUSY.search(error or ""))
+
+
+def environment_blocked(error: str) -> bool:
+    """A local tool runtime failure that changing models cannot fix."""
+    return "app runtime provisioning service is unavailable" in error.lower()
 
 
 def evidence(*, check_passed: bool | None, tests_passed: bool | None, tests_changed: bool) -> str:

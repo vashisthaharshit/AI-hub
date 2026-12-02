@@ -41,8 +41,9 @@ You get a request and a short description of the repository. Split the work into
 that different agents can do, some at the same time.
 
 Rules:
-- 2 to {MAX_WORK_STEPS} work steps. Never split work that touches the same files into steps that run
-  at the same time; make one wait for the other with depends_on.
+- Use 1 to {MAX_WORK_STEPS} work steps. Prefer one step for a cohesive change, including its tests.
+  Split only for distinct deliverables that benefit from separate execution. Only run steps in
+  parallel when they can finish independently and have known, disjoint file scopes.
 - Each step: a short title, a type ({", ".join(STEP_TYPES)}), a difficulty ({", ".join(DIFFICULTIES)}),
   the files or folders it will likely touch (repo-relative paths; mark files that don't exist yet with
   " (new)", e.g. "backend/auth/tokens.py (new)"), depends_on (ids of steps that must finish first),
@@ -217,7 +218,8 @@ def difficulty_floor(step: PlanStep, signals: dict[str, dict]) -> tuple[str | No
     return None, ""
 
 
-def check(steps: list[PlanStep], signals: dict[str, dict] | None = None) -> tuple[list[PlanStep], list[str], list[str]]:
+def check(steps: list[PlanStep], signals: dict[str, dict] | None = None, *,
+          proportional: bool = False) -> tuple[list[PlanStep], list[str], list[str]]:
     """(fixed steps, notes for the user, problems that need a new plan).
 
     signals: per planned path, from the code graph (CodeGraph.signals); None = no code facts."""
@@ -277,15 +279,24 @@ def check(steps: list[PlanStep], signals: dict[str, dict] | None = None) -> tupl
         needs = _needs(work)
         clash = next(((a, b, f) for i, a in enumerate(work) for b in work[i + 1:]
                       if a.id not in needs[b.id] and b.id not in needs[a.id]
-                      and (f := _overlap(a.files, b.files))), None)
+                      and (f := _overlap(a.files, b.files) or
+                           ("unknown file scope" if proportional and (not a.files or not b.files) else None))), None)
         if not clash:
             break
         a, b, f = clash
         b.depends_on.append(a.id)
-        notes.append(f"'{b.title}' now waits for '{a.title}': both change {f}.")
+        notes.append(f"'{b.title}' now waits for '{a.title}': {f}." if f == "unknown file scope"
+                     else f"'{b.title}' now waits for '{a.title}': both change {f}.")
 
     # one review at the end, depending on every work step
     review = reviews[0] if reviews else None
+    if proportional and review is None and len(work) == 1:
+        step = work[0]
+        checked_files = (1 <= len(step.files) <= 3 and signals
+                         and all(signals.get(path, {}).get("is_file") for path in step.files))
+        if step.difficulty == "easy" and step.type in ("fix", "build", "test") and checked_files and step.check:
+            notes.append("The step's check command is required to pass. No separate review is scheduled.")
+            return work, notes, problems
     if review is None:
         review = PlanStep(id="review", title="Review all changes", type="review", difficulty="medium",
                           brief="Read the full set of changes from the other steps. Look for bugs, missing pieces "
@@ -299,8 +310,8 @@ def check(steps: list[PlanStep], signals: dict[str, dict] | None = None) -> tupl
 
 
 def build_plan(steps: list[PlanStep], made_by: str | None = None, extra_notes: list[str] | None = None,
-               signals: dict[str, dict] | None = None) -> BrainPlan:
-    fixed, notes, problems = check(steps, signals)
+               signals: dict[str, dict] | None = None, *, proportional: bool = False) -> BrainPlan:
+    fixed, notes, problems = check(steps, signals, proportional=proportional)
     waves = _waves(fixed) or []
     work = [s for s in fixed if s.type != "review"]
     return BrainPlan(steps=fixed, waves=waves, notes=[*(extra_notes or []), *notes], problems=problems,

@@ -25,11 +25,36 @@ UP_RATE = 0.6
 TIERS = ("small", "medium", "strong")
 
 Stats = dict[tuple[str, str, str], tuple[int, int]]   # (type, difficulty, tier) -> (passed, total)
+Costs = dict[tuple[str, str, str], float]
 
 
-def load(db: Database) -> Stats:
+def load(db: Database, rows: list[dict] | None = None) -> Stats:
     return {(r["step_type"], r["difficulty"], r["tier"]): (int(r["passed"] or 0), int(r["total"]))
-            for r in db.step_stats()}
+            for r in (rows if rows is not None else db.step_stats())}
+
+
+def costs_per_verified_pass(rows: list[dict]) -> Costs:
+    """Include failed and unverified attempts in spend. Require complete pricing and a sample."""
+    return {(row["step_type"], row["difficulty"], row["tier"]): row["reported_usd"] / row["passed"]
+            for row in rows
+            if row["priced"] == row["attempts"] and row["passed"] >= MIN_SAMPLES}
+
+
+def lower_verified_cost(level: int, step_type: str, difficulty: str,
+                        stats: Stats | None, costs: Costs | None) -> tuple[int, str | None]:
+    if not stats or not costs:
+        return level, None
+    key = (step_type, difficulty, TIERS[level])
+    if key not in costs:
+        return level, None
+    wins, total = stats[key]
+    for other in sorted(range(len(TIERS)), key=lambda n: costs.get((step_type, difficulty, TIERS[n]), float("inf"))):
+        candidate = (step_type, difficulty, TIERS[other])
+        passed, count = stats.get(candidate, (0, 1))
+        if (candidate in costs and costs[candidate] < costs[key] * 0.9
+                and passed / count >= max(DOWN_RATE, wins / total)):
+            return other, f"learned: {TIERS[other]} models cost less per verified pass on similar steps"
+    return level, None
 
 
 def adjust(level: int, step_type: str, difficulty: str, mode: str, stats: Stats | None) -> tuple[int, str | None]:

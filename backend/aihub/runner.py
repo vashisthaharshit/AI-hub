@@ -50,6 +50,7 @@ from aihub.models import (
     AgentEvent, ApprovalDecision, ApprovalRequest, ChangedFile, RunCreate, RunInfo, RunMetrics, RunResult,
     UsageWindow,
 )
+from aihub.usage import BUDGET_PREFIX, BudgetExceeded, Meter
 
 if TYPE_CHECKING:  # only for type hints: avoids an import cycle
     from aihub.summarizer import Summarizer
@@ -104,12 +105,15 @@ class RunManager:
         workspace_id = req.workspace_id or workspaces.ensure_for_repo(self.db, str(repo)).id
 
         run_id = uuid4().hex[:12]
+        parent = self.db.get_brain_task(req.brain_task_id) if req.brain_task_id else None
+        controls = parent.controls if parent else req.controls
+        Meter(self.db, req.brain_task_id or run_id, controls.budget).admit()
         self.db.insert_run(RunInfo(
             id=run_id, agent_id=adapter.id, repo_path=str(repo), prompt=req.prompt,
             state="pending", created_at=now_iso(), base_commit=base,
             supervised=req.supervised, test_command=(req.test_command or "").strip() or None,
             model=req.model or None, effort=req.effort or None,
-            workspace_id=workspace_id, brain_task_id=req.brain_task_id,
+            workspace_id=workspace_id, brain_task_id=req.brain_task_id, controls=controls,
             origin="brain" if req.brain_task_id else "manual",
         ))
         try:
@@ -141,7 +145,7 @@ class RunManager:
     async def start_step(self, *, workspace_id: str | None, brain_task_id: str, repo_path: str, folder: Path,
                          base_commit: str, adapter: AgentAdapter, prompt: str, label: str,
                          model: str | None, effort: str | None, test_command: str | None,
-                         memory_env: dict[str, str] | None = None) -> RunInfo:
+                         memory_env: dict[str, str] | None = None, stage: str = "implementation") -> RunInfo:
         """One step of a Brain plan, run in a folder the Brain manages (the task's
         worktree, or a parallel step's own worktree). Checks after the turn
         compare with `base_commit` (where the step started)."""
@@ -154,12 +158,15 @@ class RunManager:
         ))
         if memory_env:
             self._memory_env[run_id] = memory_env
-        self._launch(run_id, adapter, prompt, folder, resume=None, model=model or None, effort=effort or None)
+        self._launch(run_id, adapter, prompt, folder, resume=None, model=model or None, effort=effort or None, stage=stage)
         return self.db.get_run(run_id)
 
     def end_step(self, run_id: str) -> None:
         """The Brain is done with this step run: no more memory tools for it."""
         self._memory_env.pop(run_id, None)
+
+    def set_step_memory(self, run_id: str, token: str) -> None:
+        self._memory_env[run_id] = {"AIHUB_URL": config.base_url(), "AIHUB_MEMORY_TOKEN": token}
 
     async def wait(self, run_id: str) -> RunInfo:
         """Wait until the run's current turn is over (whatever its result)."""
@@ -177,6 +184,7 @@ class RunManager:
         a handoff: a summary of the run so far + your message (see handoff.py).
         """
         run = self._require_idle(run_id)
+        self._meter(run).admit()
         if agent_id and agent_id != run.agent_id:
             return await self._switch_agent(run, prompt, agent_id, model, effort)
         adapter = self.registry.get(run.agent_id)
@@ -226,7 +234,10 @@ class RunManager:
         settings = self.summarizer.settings() if self.summarizer else None
         if settings and settings.provider != "off":
             try:
-                body = await self.summarizer.summarize(f"{history}\n\nCurrent changes: {changes}", settings)
+                meter = self._meter(run)
+                meter.admit(2)
+                body = await meter.summarize("handoff", lambda: self.summarizer.summarize(
+                    f"{history}\n\nCurrent changes: {changes}", settings))
                 kind, note = "llm", f"Summarized by {self.summarizer.describe(settings)}"
             except asyncio.CancelledError:
                 raise
@@ -267,18 +278,23 @@ class RunManager:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
+    def _meter(self, run: RunInfo) -> Meter:
+        parent = self.db.get_brain_task(run.brain_task_id) if run.brain_task_id else None
+        budget = parent.controls.budget if parent else run.controls.budget
+        return Meter(self.db, run.brain_task_id or run.id, budget)
+
     def _launch(self, run_id: str, adapter: AgentAdapter, prompt: str, path: Path,
                 resume: str | None, model: str | None, effort: str | None,
-                handoff_from: RunInfo | None = None) -> None:
+                handoff_from: RunInfo | None = None, stage: str = "implementation") -> None:
         self._next_seq[run_id] = self.db.last_seq(run_id) + 1  # continue numbering after earlier turns
         self._tasks[run_id] = asyncio.create_task(
-            self._execute(run_id, adapter, prompt, path, resume, model, effort, handoff_from))
+            self._execute(run_id, adapter, prompt, path, resume, model, effort, handoff_from, stage))
 
     # ---------- one turn ----------
 
     async def _execute(self, run_id: str, adapter: AgentAdapter, prompt: str, path: Path,
                        resume: str | None, model: str | None, effort: str | None,
-                       handoff_from: RunInfo | None = None) -> None:
+                       handoff_from: RunInfo | None = None, stage: str = "implementation") -> None:
         run = self.db.get_run(run_id)
         options = RunOptions(resume_session_id=resume, model=model, effort=effort)
         before = None
@@ -299,16 +315,46 @@ class RunManager:
         state = "failed"
         result: RunResult | None = None
         errors: list[str] = []
+        meter = self._meter(run)
+        started = None
+        timer = None
+        expired = False
+        baseline = self.db.get_setting(f"acceptance_baseline:{run_id}")
+        if resume or handoff_from:
+            stage = "retry" if run.kind == "step" else "follow-up"
+
+        def expire() -> None:
+            nonlocal expired
+            expired = True
+            self.cancel(run_id)
+
         try:
             # Switching agents: build the handoff first (may call the summary
             # model, so it happens here in the background, not in the request).
             sent_prompt, extra = prompt, {}
             if handoff_from is not None:
                 sent_prompt, extra = await self._build_handoff(handoff_from, prompt)
+            if run.kind == "task":
+                controls = run.controls
+                if controls.require_regression and controls.acceptance_command and baseline is None:
+                    baseline, _, _ = await checks.run_tests(controls.acceptance_command, path)
+                    self.db.set_setting(f"acceptance_baseline:{run_id}", baseline)
+                if resume is None and (criteria := checks.acceptance_brief(controls)):
+                    sent_prompt += "\n\n" + criteria
+                if resume and run.metrics and run.metrics.acceptance and not run.metrics.acceptance.passed:
+                    sent_prompt += "\n\nPrevious acceptance check failed:\n" + run.metrics.acceptance.output[-1500:]
+            if (run.kind == "task" and resume is not None and run.metrics
+                    and run.metrics.tests_passed is False and run.metrics.test_output):
+                sent_prompt += (f"\n\nPrevious AI-Hub verification failed ({run.metrics.test_command})."
+                                " Use the following diagnostic output as context if relevant to this request.\n"
+                                + run.metrics.test_output[-1500:])
             self._record(run_id, AgentEvent(kind="user_message", data={
                 "text": prompt, "follow_up": resume is not None or handoff_from is not None,
                 "model": model, "effort": effort, "agent_id": adapter.id, **extra,
             }))
+            started = meter.start(stage)
+            if run.kind != "step" and (remaining := meter.remaining()) is not None:
+                timer = asyncio.get_running_loop().call_later(remaining, expire)
             async for event in adapter.run(sent_prompt, path, options):
                 self._record(run_id, event)
                 if event.kind == "error":
@@ -322,11 +368,17 @@ class RunManager:
             state = "succeeded" if result and result.success else "failed"
         except asyncio.CancelledError:
             state = "cancelled"
-            self._record(run_id, AgentEvent(kind="error", data={"message": "Cancelled by user."}))
-            raise
+            message = f"{BUDGET_PREFIX} elapsed time limit." if expired else "Cancelled by user."
+            self._record(run_id, AgentEvent(kind="error", data={"message": message}))
+            if not expired:
+                raise
+        except BudgetExceeded as exc:
+            self._record(run_id, AgentEvent(kind="error", data={"message": str(exc)}))
         except Exception as exc:  # noqa: BLE001 - any crash becomes a visible error event
             self._record(run_id, AgentEvent(kind="error", data={"message": f"AI-Hub error: {exc}"}))
         finally:
+            if started is not None:
+                meter.finish(stage, started, result)
             self._tokens.pop(run_id, None)
             self._policies.pop(run_id, None)
             self._deny_pending(run_id, "The run ended.")
@@ -349,17 +401,22 @@ class RunManager:
             elif state != "cancelled":
                 try:
                     metrics = await checks.measure(path, run.base_commit or "HEAD", run.test_command)
+                    metrics.acceptance = await checks.acceptance(path, run.controls, baseline, metrics)
+                    if metrics.acceptance and not metrics.acceptance.passed:
+                        state = "failed"
                     self._record(run_id, AgentEvent(kind="checks", data=metrics.model_dump()))
                 except asyncio.CancelledError:
                     state = "cancelled"  # cancelled while tests were running
+                    if expired:
+                        self._record(run_id, AgentEvent(kind="error", data={"message": f"{BUDGET_PREFIX} elapsed time limit."}))
                 except Exception as exc:  # noqa: BLE001
                     self._record(run_id, AgentEvent(kind="error", data={"message": f"Checks failed: {exc}"}))
+            if timer:
+                timer.cancel()
             self._finish_turn(run_id, state, result, metrics)
 
     def _finish_turn(self, run_id: str, state: str, result: RunResult | None, metrics: RunMetrics | None) -> None:
-        fields: dict = {"state": state, "result": result}
-        if metrics is not None:
-            fields["metrics"] = metrics
+        fields: dict = {"state": state, "result": result, "metrics": metrics}
         self.db.update_run(run_id, **fields)
         self._tasks.pop(run_id, None)
         for queue in self._subscribers.get(run_id, ()):
@@ -439,6 +496,8 @@ class RunManager:
         The branch stays, so the user can merge it: git merge aihub/run-<id>"""
         run = self._require_idle(run_id)
         self._no_git_for_apps(run)
+        if run.controls.acceptance_command and not (run.metrics and run.metrics.acceptance and run.metrics.acceptance.passed):
+            raise RunError("The acceptance check must pass before keeping this run.")
         first_line = (run.prompt.strip().splitlines() or ["changes"])[0][:72]
         await worktree.commit_all(Path(run.worktree_path), f"AI-Hub: {first_line}\n\nRun {run.id} by {run.agent_id}")
         await worktree.remove_worktree(Path(run.repo_path), Path(run.worktree_path))

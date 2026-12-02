@@ -5,10 +5,10 @@ import asyncio
 import json
 from pathlib import Path
 
-from aihub.brain import planner, verify
+from aihub.brain import graph as graph_module, memory as memory_module, planner, verify
 from aihub.brain.graph import CodeGraph, is_test_file
 from aihub.brain.memory import CodeIndex
-from aihub.models import BrainCreate, BrainPlanRequest, PlanStep
+from aihub.models import BrainAnswer, BrainCreate, BrainPlanRequest, PlanStep
 
 from test_brain import FakeSummarizer, brain as make_brain
 from test_brain_run import cmd, git, repo, setup, step, until  # noqa: F401 (repo is a fixture)
@@ -27,6 +27,22 @@ def test_empty_diff_fails_a_build_step_then_passes(tmp_path, repo):
         assert task.execution.state == "done" and prog.attempts == 2
         assert "no files were changed" in adapter.prompts[1][0]
         assert prog.evidence == "self" and "agent's word" in prog.evidence_detail
+
+    asyncio.run(go())
+
+
+def test_unavailable_local_runtime_pauses_without_model_escalation(tmp_path, repo):
+    script = {"API": [{"tool_error": "Failed to create unified exec process: "
+                                   "app runtime provisioning service is unavailable"}]}
+    _, adapter, runner = setup(tmp_path, repo, script, [step("s1", "API")])
+
+    async def go():
+        await runner.start("t1")
+        task = await until(runner, {"waiting", "done", "failed"})
+        assert task.execution.state == "waiting"
+        assert "app runtime provisioning service is unavailable" in task.execution.message
+        assert len(adapter.prompts) == 1
+        await runner.stop("t1")
 
     asyncio.run(go())
 
@@ -65,7 +81,8 @@ def test_check_command_makes_a_step_verified(tmp_path, repo):
         assert "its check command failed" in adapter.prompts[1][0] and check in adapter.prompts[0][0]
         assert prog.evidence == "verified" and "check passed" in prog.evidence_detail
         build = {r["tier"]: (r["passed"], r["total"]) for r in db.step_stats() if r["step_type"] == "build"}
-        assert build == {"small": (0, 1), "medium": (1, 1)}   # the verified pass counts
+        assert build == {"small": (1, 2)}  # targeted check failure resumes the same model
+        assert adapter.prompts[1][1].resume_session_id
 
     asyncio.run(go())
 
@@ -78,6 +95,100 @@ def test_tests_passing_without_new_tests_is_tests_evidence(tmp_path, repo):
         await runner.start("t1")
         task = await until(runner, {"done", "failed", "waiting"})
         assert task.execution.steps["s1"].evidence == "tests"
+
+    asyncio.run(go())
+
+
+def test_focused_plan_reuses_matching_check_and_rejects_unrelated_edits(tmp_path, repo, monkeypatch):
+    (repo / "api.py").write_text("x = 0\n", encoding="utf-8")
+    git(repo, "add", "api.py")
+    git(repo, "commit", "-qm", "Add API fixture")
+    check = cmd("import sys; sys.exit(0)")
+    work = step("s1", "API", files=["api.py"])
+    work.check = check
+    script = {"API": [{"files": {"api.py": "x = 1\n", "unrelated.py": "y = 2\n"}},
+                      {}, {"files": {"unrelated.py": None}}]}
+    db, adapter, runner = setup(tmp_path, repo, script, [work], test_command=check)
+    task = db.get_brain_task("t1")
+    task.plan = planner.build_plan([task.plan.steps[0]], signals={"api.py": {"is_file": True}}, proportional=True)
+    db.save_brain_task(task)
+
+    async def duplicate_check(*args):
+        raise AssertionError("the identical command should not run twice")
+
+    monkeypatch.setattr(verify, "run_check", duplicate_check)
+
+    async def go():
+        await runner.start("t1")
+        task = await until(runner, {"waiting", "done", "failed"})
+        assert task.execution.state == "waiting", task.execution.message
+        assert "outside the checked step's file scope" in task.execution.message
+        await runner.answer("t1", BrainAnswer(action="retry"))
+        task = await until(runner, {"waiting", "done", "failed"})
+        assert task.execution.state == "done", task.execution.message
+        assert task.execution.steps["s1"].evidence == "verified"
+        assert len(adapter.prompts) == 3
+
+    asyncio.run(go())
+
+
+def test_path_correction_reuses_one_repository_listing(repo, monkeypatch):
+    (repo / "api.py").write_text("x = 0\n", encoding="utf-8")
+    list_files = graph_module.list_files
+    calls = []
+
+    def counted(folder):
+        calls.append(folder)
+        return list_files(folder)
+
+    monkeypatch.setattr(graph_module, "list_files", counted)
+    monkeypatch.setattr(memory_module, "list_files", counted)
+    graph = CodeGraph(CodeIndex())
+    signals = graph.signals(repo, ["incorrect/api.py"])
+    assert signals["incorrect/api.py"]["suggest"] == "api.py"
+    assert signals["api.py"]["is_file"] is True
+    assert calls == [repo]
+
+
+def test_plan_budget_stop_preserves_completed_work_and_can_continue(tmp_path, repo):
+    from aihub.models import BrainTaskEdit, TaskBudget
+
+    db, adapter, runner = setup(tmp_path, repo, {"API": [{"files": {"api.py": "x = 1\n"}}]}, [step("s1", "API")])
+
+    async def go():
+        await runner.brain.edit("t1", BrainTaskEdit(budget=TaskBudget(max_calls=1)))
+        await runner.start("t1")
+        task = await until(runner, {"stopped", "done", "failed"})
+        assert task.execution.state == "stopped" and "1 of 1" in task.execution.message
+        assert task.execution.steps["s1"].state == "passed"
+        assert (Path(task.execution.worktree_path) / "api.py").is_file()
+        assert len(adapter.prompts) == 1
+        await runner.brain.edit("t1", BrainTaskEdit(budget=TaskBudget(max_calls=2)))
+        await runner.start("t1")
+        task = await until(runner, {"stopped", "done", "failed"})
+        assert task.execution.state == "done"
+        assert len(adapter.prompts) == 2 and task.usage["review"].calls == 1
+
+    asyncio.run(go())
+
+
+def test_planned_acceptance_checks_starting_and_final_code(tmp_path, repo):
+    from aihub.models import TaskControls
+
+    db, _, runner = setup(tmp_path, repo, {"API": [{"files": {"api.py": "x = 1\n"}}]}, [step("s1", "API")])
+    task = db.get_brain_task("t1")
+    task.controls = TaskControls(
+        acceptance_command=cmd("from pathlib import Path; assert Path('api.py').exists()"),
+        require_regression=True,
+    )
+    db.save_brain_task(task)
+
+    async def go():
+        await runner.start("t1")
+        task = await until(runner, {"done", "waiting", "failed"})
+        assert task.execution.state == "done", task.execution.message
+        assert task.execution.acceptance.baseline_exit == 1
+        assert task.execution.acceptance.passed
 
     asyncio.run(go())
 

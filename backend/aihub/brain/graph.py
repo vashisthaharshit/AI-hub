@@ -217,8 +217,8 @@ class CodeGraph:
 
     # ---------- building ----------
 
-    def build(self, folder: Path) -> Graph:
-        cache = self.index._load(folder)
+    def build(self, folder: Path, file_paths: list[str] | None = None) -> Graph:
+        cache = self.index._load(folder, file_paths)
         facts_cache = self._facts.setdefault(str(folder), {})
         for gone in set(facts_cache) - set(cache):
             del facts_cache[gone]
@@ -433,11 +433,12 @@ class CodeGraph:
     def signals(self, folder: Path, paths: list[str]) -> dict[str, dict]:
         """Per planned path: does it exist, lines, how many files depend on it, has tests.
         A folder counts every code file under it."""
-        g = self.build(folder)
-        all_paths = set(list_files(folder))
+        file_paths = list_files(folder)
+        g = self.build(folder, file_paths)
+        all_paths = set(file_paths)
         out = {}
-        for p in paths:
-            p = p.strip().strip("/")
+        pending = list(dict.fromkeys(p.strip().strip("/") for p in paths))
+        for p in pending:
             under = [f for f in g.files if f.startswith(p + "/")]
             if p in g.files:
                 targets = [p]
@@ -445,25 +446,27 @@ class CodeGraph:
                 targets = under
             else:
                 exists = p in all_paths or any(f.startswith(p + "/") for f in all_paths)
-                out[p] = {"exists": exists, "lines": 0, "fan_in": 0, "tests": False, "files": 0}
+                out[p] = {"exists": exists, "is_file": p in all_paths, "lines": 0,
+                          "fan_in": 0, "tests": False, "files": 0}
                 if not exists:   # a wrong path to a real file? ("backend/router.py" for "backend/app/router.py")
                     name = posixpath.basename(p)
                     same = [f for f in all_paths if f.endswith("/" + p) or posixpath.basename(f) == name]
                     if len(same) == 1 and "." in name and name not in ("__init__.py", "index.ts", "index.tsx", "index.js"):
                         out[p]["suggest"] = same[0]
-                        if same[0] not in out and same[0] not in paths:
-                            out.update(self.signals(folder, [same[0]]))
+                        if same[0] not in pending:
+                            pending.append(same[0])
                 continue
-            out[p] = {"exists": True, "files": len(targets),
+            out[p] = {"exists": True, "is_file": p in all_paths, "files": len(targets),
                       "lines": sum(g.files[t].lines for t in targets),
                       "fan_in": max((sum(not is_test_file(x) for x in g.imported_by.get(t, ())) for t in targets),
                                     default=0),
                       "tests": any(g.tests.get(t) or g.tests_maybe.get(t) for t in targets)}
         return out
 
-    def planner_facts(self, folder: Path, request: str, max_files: int = 8, max_chars: int = 3200) -> str:
+    def planner_facts(self, folder: Path, request: str, max_files: int = 8, max_chars: int = 3200, *,
+                      file_paths: list[str] | None = None) -> str:
         """Short facts about the code a request seems to touch, for the planner."""
-        g = self.build(folder)
+        g = self.build(folder, file_paths)
         seeds = self._seeds(g, request)[:max_files]
         if not seeds:
             return ""

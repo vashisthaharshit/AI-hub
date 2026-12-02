@@ -176,7 +176,8 @@ def _valid(assignment: StepAssignment, agents: dict[str, AgentStatus]) -> bool:
     return assignment.model is None or assignment.model in {m.id for m in usable_models(agent)} or not agent.models
 
 
-def route(plan: BrainPlan, agents: list[AgentStatus], mode: str, stats: learning.Stats | None = None) -> list[str]:
+def route(plan: BrainPlan, agents: list[AgentStatus], mode: str, stats: learning.Stats | None = None,
+          costs: learning.Costs | None = None) -> list[str]:
     """Give every step an assignment (in place). Returns notes for the user."""
     notes: list[str] = []
     usable = {a.id: a for a in usable_agents(agents)}
@@ -200,6 +201,9 @@ def route(plan: BrainPlan, agents: list[AgentStatus], mode: str, stats: learning
             notes.append(f"'{step.title}': your choice ({step.assignment.agent_name}) can't be used now, so AI-Hub picked again.")
 
         tier, learned = learning.adjust(target_tier(step, mode), step.type, step.difficulty, mode, stats)
+        if mode != "best" and step.type != "review":
+            tier, cost_reason = learning.lower_verified_cost(tier, step.type, step.difficulty, stats, costs)
+            learned = cost_reason or learned
         if step.type == "review":
             tier = max(tier, 1)
         wrote: dict[str, int] = {}     # for a review: agent -> how many of the steps it wrote

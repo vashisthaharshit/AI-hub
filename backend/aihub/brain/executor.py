@@ -25,8 +25,8 @@ A passed step gets an evidence level (verified / tests / self) and only real
 evidence teaches the router (brain/learning.py).
 A temporary error from the AI service (busy, rate limited: verify.provider_busy)
 is retried with the SAME model after a pause, up to BUSY_WAITS times, and isn't
-counted in learning. A failed check gets ONE retry with a stronger model (router.step_up): the
-same run continues, so the agent sees what went wrong. After that, you decide:
+counted in learning. A concrete check failure gets one focused correction in the same session.
+Other first failures can get a stronger assignment through the router. After that, you decide:
 retry, skip the step, or stop.
 
 "Approve each step": before every wave AI-Hub waits; you can edit the briefs.
@@ -48,12 +48,14 @@ from aihub.brain.tasks import Brain, BrainError
 from aihub.db import Database, now_iso
 from aihub.models import (
     AgentStatus, BrainAnswer, BrainExecution, BrainTask, ChangedFile, ExecutionLogEntry, PlanStep, RunInfo,
-    StepAssignment, StepProgress,
+    RunMetrics, StepAssignment, StepProgress,
 )
 from aihub.runner import RunError, RunManager
+from aihub.usage import BUDGET_PREFIX, BudgetExceeded, Meter
 
 TEST_TAIL = 1500
 MAX_LOG = 200
+USD_SERIAL_SHARE = 0.3   # below this share of the USD budget left, parallel steps run one at a time
 
 
 def is_worktree(folder: Path) -> bool:
@@ -109,6 +111,10 @@ class BrainRunner:
             self._log(ex, "Continued the plan.")
         else:
             raise BrainError(f"This plan is {ex.state}.")
+        meter = Meter(self.db, task.id, task.controls.budget)
+        if any(progress.state not in ("passed", "skipped") for progress in ex.steps.values()):
+            meter.admit()
+        meter.begin()
         ex.message = "Starting…"
         task.execution = ex
         self.brain._save(task)
@@ -136,16 +142,18 @@ class BrainRunner:
         loop = self._loops.get(task_id)
         task = self.brain.get(task_id)
         ex = task.execution
+        cancelled = []
         if ex:
             for prog in ex.steps.values():
-                if prog.run_id and self.runs.is_active(prog.run_id):
-                    self.runs.cancel(prog.run_id)
+                if prog.run_id and self.runs.cancel(prog.run_id):
+                    cancelled.append(prog.run_id)
             for run_id in ex.fixup_runs:
-                if self.runs.is_active(run_id):
-                    self.runs.cancel(run_id)
+                if self.runs.cancel(run_id):
+                    cancelled.append(run_id)
         if loop:
             loop.cancel()
             await asyncio.wait({loop})
+        await asyncio.gather(*(self.runs.wait(run_id) for run_id in cancelled))
         def mark(t: BrainTask) -> None:
             if t.execution and t.execution.state in ("running", "waiting"):
                 t.execution.state = "stopped"
@@ -191,6 +199,8 @@ class BrainRunner:
     async def keep(self, task_id: str) -> BrainTask:
         task = self._idle(task_id)
         ex = task.execution
+        if task.controls.acceptance_command and not (ex.acceptance and ex.acceptance.passed):
+            raise BrainError("The acceptance check must pass before keeping this task.")
         folder = Path(ex.worktree_path)
         await worktree.commit_all(folder, f"AI-Hub Brain: {self._first_line(task.request)}\n\nBrain task {task.id}")
         promoted = self.memory.promote(task.id, folder)
@@ -271,7 +281,23 @@ class BrainRunner:
 
     async def _loop(self, task_id: str) -> None:
         try:
-            await self._run(task_id)
+            task = self.brain.get(task_id)
+            await asyncio.wait_for(self._run(task_id), Meter(self.db, task.id, task.controls.budget).remaining())
+        except (BudgetExceeded, asyncio.TimeoutError) as exc:
+            message = str(exc) or f"{BUDGET_PREFIX} elapsed time limit."
+            task = self.brain.get(task_id)
+            active = [p.run_id for p in task.execution.steps.values() if p.run_id] + task.execution.fixup_runs
+            cancelled = [run_id for run_id in active if self.runs.cancel(run_id)]
+            await asyncio.gather(*(self.runs.wait(run_id) for run_id in cancelled))
+            def stop_at_budget(t: BrainTask) -> None:
+                t.execution.state = "stopped"
+                t.execution.message = message
+                t.execution.waiting_for, t.execution.waiting_steps = None, []
+                for progress in t.execution.steps.values():
+                    if progress.state == "running":
+                        progress.state = "waiting"
+                self._log(t.execution, message)
+            self._mut(task_id, stop_at_budget)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - shown to the user; the plan can be continued
@@ -341,6 +367,8 @@ class BrainRunner:
         ex = task.execution
         repo = Path(task.repo_path)
         if ex.worktree_path and is_worktree(Path(ex.worktree_path)):
+            if not any(progress.attempts for progress in ex.steps.values()):
+                await self._baseline(task, Path(ex.worktree_path))
             return
         branch = ex.branch or f"aihub/brain-{task.id}"
         path = config.WORKTREES_DIR / f"brain-{task.id}"
@@ -357,21 +385,28 @@ class BrainRunner:
             base = await worktree.head_commit(repo)
             await worktree._git("worktree", "add", "-b", branch, str(path), base, cwd=repo)
 
-        baseline = None
-        if task.test_command and not ex.branch:
-            self._mut(task.id, lambda t: setattr(t.execution, "message", "Running the tests once before any step…"))
-            code, _, _ = await checks.run_tests(task.test_command, path)
-            baseline = code == 0
-
         def setup(t: BrainTask) -> None:
             e = t.execution
-            if not e.branch:
-                e.baseline_tests = baseline
-                if baseline is False:
-                    self._log(e, "The tests were already failing before the plan, so steps aren't judged by them.")
             e.branch, e.worktree_path, e.base_commit = branch, str(path), base
             self._log(e, f"Working on branch {branch} (your folder isn't touched).")
-        self._mut(task.id, setup)
+        task = self._mut(task.id, setup)
+        await self._baseline(task, path)
+
+    async def _baseline(self, task: BrainTask, folder: Path) -> None:
+        ex, controls = task.execution, task.controls
+        codes = {}
+        if task.test_command and ex.baseline_tests is None:
+            code, _, _ = await checks.run_tests(task.test_command, folder)
+            codes[task.test_command] = code
+            self._mut(task.id, lambda t: setattr(t.execution, "baseline_tests", code == 0))
+            if code != 0:
+                self._log_now(task.id, "The tests already fail on the starting code. They'll be reported at the end.")
+        command = controls.acceptance_command
+        if command and controls.require_regression and ex.acceptance_baseline_exit is None:
+            code = codes.get(command)
+            if code is None:
+                code, _, _ = await checks.run_tests(command, folder)
+            self._mut(task.id, lambda t: setattr(t.execution, "acceptance_baseline_exit", code))
 
     # ================= one step =================
 
@@ -390,8 +425,29 @@ class BrainRunner:
         attempt = failures = busy = 0
         try:
             prompt = self._brief(task, step, folder, parallel)
-            run = await self._start_run(task, step, folder, base, assignment, prompt, token,
-                                        test_command=task.test_command if not parallel else None)
+            if step.type == "review":
+                changed, added, removed = await worktree.diff_stats(folder, task.execution.base_commit)
+                prompt += f"\n\nActual diff from the task base ({added} added, {removed} removed): " + ", ".join(changed[:30])
+            progress = task.execution.steps[sid]
+            previous = self.db.get_run(progress.run_id) if progress.run_id else None
+            if previous and previous.worktree_path == str(folder) and not self.runs.is_active(previous.id):
+                if previous.state == "succeeded" and progress.state == "waiting":
+                    run = previous
+                elif previous.session_id and previous.agent_id == assignment.agent_id:
+                    self.runs.set_step_memory(previous.id, token)
+                    try:
+                        run = await self.runs.follow_up(previous.id,
+                            "Continue the unfinished step in this worktree. Inspect existing edits before adding more.\n\n" + self._report_rules(),
+                            model=previous.model, effort=previous.effort)
+                        assignment = assignment.model_copy(update={"model": run.model, "effort": run.effort})
+                    except RunError:
+                        pass
+                    finally:
+                        if run is None:
+                            self.runs.end_step(previous.id)
+            if run is None:
+                run = await self._start_run(task, step, folder, base, assignment, prompt, token,
+                                            test_command=task.test_command if judge_tests else None)
             while True:
                 attempt += 1
                 self._mut(task_id, lambda t: self._set_step(t, sid, state="running", run_id=run.id, attempts=attempt,
@@ -399,7 +455,9 @@ class BrainRunner:
                                                             effort=assignment.effort, message=None))
                 self._mut(task_id, lambda t: setattr(t.execution, "message", f"Working on: {step.title}"))
                 run = await self.runs.wait(run.id)
+                self._check_budget_error(run.id)
                 ok, why, summary, notes = self._judge(run, judge_tests)
+                actionable = not ok and run.state == "succeeded" and why.startswith("the tests fail (")
                 if not ok and run.state == "failed" and verify.provider_busy(why) and busy < len(self.BUSY_WAITS):
                     wait = self.BUSY_WAITS[busy]
                     busy += 1
@@ -414,8 +472,11 @@ class BrainRunner:
                 warnings: list[str] = []
                 if ok:
                     ok, why, evidence, detail, warnings = await self._verify(task_id, step, run, folder, base, judge_tests)
+                    actionable = not ok and why.startswith(("its check command failed", "syntax errors:",
+                                                            "Changes outside the checked step"))
                 self._remember(task, sid, notes, folder)
-                if not (run.state == "failed" and verify.provider_busy(why)):   # busy errors say nothing about the model
+                infrastructure_error = verify.environment_blocked(why)
+                if not infrastructure_error and not (run.state == "failed" and verify.provider_busy(why)):
                     self._learn(task, step, assignment, run, ok, attempt, evidence)
                 if ok:
                     self._mut(task_id, lambda t: (self._set_step(t, sid, state="passed", message=summary, evidence=evidence,
@@ -425,7 +486,12 @@ class BrainRunner:
                 self._mut(task_id, lambda t: (self._set_step(t, sid, state="failed", message=why),
                                               self._log(t.execution, f"{step.title}: didn't pass ({why[:120]}).")))
                 failures += 1
-                stronger = router.step_up(assignment, await self._agents()) if failures == 1 else None
+                if failures == 1 and actionable:
+                    self._log_now(task_id, f"{step.title}: retrying the specific check failure in the same session.")
+                    run = await self._retry(task, step, folder, run, assignment, why, token, parallel)
+                    continue
+                stronger = (router.step_up(assignment, await self._agents())
+                            if failures == 1 and not infrastructure_error else None)
                 if stronger:
                     assignment = stronger
                     self._mut(task_id, lambda t: (self._set_step(t, sid, stepped_up=True),
@@ -447,12 +513,13 @@ class BrainRunner:
                 self.runs.end_step(run.id)
 
     async def _start_run(self, task: BrainTask, step: PlanStep, folder: Path, base: str, a: StepAssignment,
-                         prompt: str, token: str, test_command: str | None) -> RunInfo:
+                         prompt: str, token: str, test_command: str | None, stage: str | None = None) -> RunInfo:
         adapter = self.registry.get(a.agent_id)
         return await self.runs.start_step(
             workspace_id=task.workspace_id, brain_task_id=task.id, repo_path=task.repo_path, folder=folder,
             base_commit=base, adapter=adapter, prompt=prompt, label=step.title, model=a.model, effort=a.effort,
-            test_command=test_command, memory_env={"AIHUB_URL": config.base_url(), "AIHUB_MEMORY_TOKEN": token})
+            test_command=test_command, memory_env={"AIHUB_URL": config.base_url(), "AIHUB_MEMORY_TOKEN": token},
+            stage=stage or ("review" if step.type == "review" else "implementation"))
 
     async def _retry(self, task: BrainTask, step: PlanStep, folder: Path, run: RunInfo, a: StepAssignment,
                      why: str, token: str, parallel: bool, busy: bool = False) -> RunInfo:
@@ -467,7 +534,7 @@ class BrainRunner:
                 self.runs.end_step(run.id)
                 return await self._start_run(task, step, folder, await worktree.head_commit(folder), a,
                                              self._brief(task, step, folder, parallel), token,
-                                             test_command=task.test_command if not parallel else None)
+                                             test_command=run.test_command, stage="retry")
         message = (f"Your step isn't done yet: {why}\n\nFix it. Change only what this step needs. "
                    + (f"AI-Hub runs this check after you: {step.check}\nIf the check command itself is wrong (not your "
                       "code), end with STEP RESULT: blocked: the check command is wrong because <why>. "
@@ -480,7 +547,7 @@ class BrainRunner:
             self.runs.end_step(run.id)
             prompt = self._brief(task, step, folder, parallel) + f"\n\nA previous attempt at this step didn't pass: {why}"
             return await self._start_run(task, step, folder, await worktree.head_commit(folder), a, prompt, token,
-                                         test_command=task.test_command if not parallel else None)
+                                         test_command=run.test_command, stage="retry")
 
     def _judge(self, run: RunInfo, judge_tests: bool) -> tuple[bool, str, str | None, list[str]]:
         """(passed?, why not, short summary, notes for memory)."""
@@ -496,6 +563,13 @@ class BrainRunner:
         summary = next((ln.strip() for ln in final.splitlines() if ln.strip() and "STEP RESULT" not in ln.upper()), None)
         if run.state == "cancelled":
             return False, "it was stopped before it finished", summary, notes
+        if run.state != "succeeded" or (run.metrics and run.metrics.files_changed == 0):
+            for event in turn:
+                if event.kind == "tool_result" and event.data.get("is_error"):
+                    output = str(event.data.get("output", ""))
+                    if verify.environment_blocked(output):
+                        message = "The local app runtime provisioning service is unavailable. Restore it before retrying."
+                        return False, message, summary, notes
         if run.state != "succeeded":
             errors = [str(e.data.get("message", "")) for e in turn if e.kind == "error"]
             return False, f"the agent stopped with an error: {errors[-1] if errors else 'unknown error'}", summary, notes
@@ -512,13 +586,22 @@ class BrainRunner:
         free = await verify.free_checks(folder, base, step.type, step.files)
         if free.problems:
             return False, "; ".join(free.problems), None, None, free.warnings
+        task = self.brain.get(task_id)
+        if task.plan.single and len(task.plan.steps) == 1 and step.files:
+            outside = [path for path in free.changed if path not in step.files]
+            if outside:
+                return (False, "Changes outside the checked step's file scope: " + ", ".join(outside[:5]),
+                        None, None, free.warnings)
         check_passed = None
         if step.check:
-            self._mut(task_id, lambda t: setattr(t.execution, "message", f"Checking “{step.title}”: {step.check}"))
-            code, output = await verify.run_check(step.check, folder)
-            if code != 0:
-                return (False, f"its check command failed ({step.check}, exit code {code}):\n{output}",
-                        None, None, free.warnings)
+            already_passed = (run.metrics and run.metrics.tests_passed is True
+                              and step.check == run.metrics.test_command)
+            if not already_passed:
+                self._mut(task_id, lambda t: setattr(t.execution, "message", f"Checking “{step.title}”: {step.check}"))
+                code, output = await verify.run_check(step.check, folder)
+                if code != 0:
+                    return (False, f"its check command failed ({step.check}, exit code {code}):\n{output}",
+                            None, None, free.warnings)
             check_passed = True
         tests_passed = run.metrics.tests_passed if judge_tests and run.metrics else None
         level = verify.evidence(check_passed=check_passed, tests_passed=tests_passed, tests_changed=free.tests_changed)
@@ -564,8 +647,15 @@ class BrainRunner:
         await self._agents()
 
         todo = [sid for sid in ids if task.execution.steps[sid].state not in ("passed", "skipped")]
+        meter = Meter(self.db, task.id, task.controls.budget)
+        if todo:
+            meter.admit(len(todo))
         folders: dict[str, Path] = {}
-        for sid in todo:   # a fresh worktree per step, from the task branch
+        for sid in todo:
+            progress = task.execution.steps[sid]
+            if progress.worktree_path and is_worktree(Path(progress.worktree_path)):
+                folders[sid] = Path(progress.worktree_path)
+                continue
             branch = f"aihub/brain-{task.id}-{sid}"
             path = config.WORKTREES_DIR / f"brain-{task.id}-{sid}"
             if path.exists():
@@ -581,10 +671,28 @@ class BrainRunner:
             await worktree._git("worktree", "add", "-b", branch, str(path), base, cwd=repo)
             folders[sid] = path
             self._mut(task_id, lambda t, sid=sid, b=branch, p=path: self._set_step(
-                t, sid, branch=b, worktree_path=str(p), merged=False))
-        self._log_now(task_id, f"Running {len(todo)} steps at the same time." if len(todo) > 1 else "")
+                t, sid, branch=b, worktree_path=str(p), merged=False, run_id=None))
+        # With a USD cap, go one step at a time only when little of it is left: spend is checked
+        # between invocations, so parallel steps near the cap could overshoot it together.
+        cap = task.controls.budget.max_usd
+        spent = sum(stage.reported_usd for stage in meter.totals().values())
+        one_by_one = len(todo) > 1 and cap is not None and cap - spent < cap * USD_SERIAL_SHARE
+        if one_by_one:
+            self._log_now(task_id, f"Running {len(todo)} steps one at a time: less than "
+                                   f"{int(USD_SERIAL_SHARE * 100)}% of the USD budget is left.")
+        else:
+            self._log_now(task_id, f"Running {len(todo)} steps at the same time." if len(todo) > 1 else "")
 
-        results = await asyncio.gather(*(self._do_step(task_id, sid, folders[sid], True) for sid in todo))
+        if one_by_one:
+            results = []
+            for sid in todo:
+                results.append(await self._do_step(task_id, sid, folders[sid], True))
+        else:
+            results = await asyncio.gather(*(self._do_step(task_id, sid, folders[sid], True) for sid in todo),
+                                           return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
         if not all(results):
             return False
 
@@ -671,7 +779,7 @@ class BrainRunner:
                   "Edit those files so all of the changes work together, and remove every conflict marker. "
                   "Don't run git commands; AI-Hub commits for you.\n\n" + self._report_rules())
         while True:
-            await self._fixup(task_id, f"Combine: {step.title}", prompt, test_command=None)
+            await self._fixup(task_id, f"Combine: {step.title}", prompt)
             left = [f for f in conflicted if self._has_markers(main / f)]
             if not left:
                 await worktree.commit_all(main, f"Merge step: {step.title} (conflicts resolved)")
@@ -720,7 +828,7 @@ class BrainRunner:
                           f"what each step was meant to do:\n"
                           + "\n".join(f"- {s.title}: {s.brief}" for s in task.plan.steps if s.type != "review")
                           + "\n\nDon't run git commands.\n\n" + self._report_rules())
-                await self._fixup(task_id, f"Fix the tests {when}", prompt, test_command=task.test_command)
+                await self._fixup(task_id, f"Fix the tests {when}", prompt)
             else:
                 answer = await self._ask(task_id, "failure", [], f"The tests still fail {when}:\n{_tail(output, 600)}")
                 if answer.action == "stop":
@@ -731,7 +839,7 @@ class BrainRunner:
                 if answer.action == "retry":
                     prompt = (f"The tests still fail. Test command: {task.test_command}\n\nOutput (end):\n"
                               f"{_tail(output)}\n\nFix the cause. Don't run git commands.\n\n" + self._report_rules())
-                    await self._fixup(task_id, f"Fix the tests {when} (again)", prompt, test_command=task.test_command)
+                    await self._fixup(task_id, f"Fix the tests {when} (again)", prompt)
             tries += 1
             code, output, _ = await checks.run_tests(task.test_command, main)
             self._last_tests[task_id] = (code, output)
@@ -745,7 +853,7 @@ class BrainRunner:
             self._mut(task_id, lambda t: (setattr(t.execution, "final_tests", code == 0),
                                           setattr(t.execution, "final_test_output", _tail(output, 4000))))
 
-    async def _fixup(self, task_id: str, label: str, prompt: str, test_command: str | None) -> RunInfo | None:
+    async def _fixup(self, task_id: str, label: str, prompt: str) -> RunInfo:
         task = self.brain.get(task_id)
         main = Path(task.execution.worktree_path)
         a = router.strongest(await self._agents())
@@ -757,12 +865,13 @@ class BrainRunner:
             run = await self.runs.start_step(
                 workspace_id=task.workspace_id, brain_task_id=task.id, repo_path=task.repo_path, folder=main,
                 base_commit=await worktree.head_commit(main), adapter=self.registry.get(a.agent_id), prompt=prompt,
-                label=label, model=a.model, effort=a.effort, test_command=test_command,
+                label=label, model=a.model, effort=a.effort, test_command=None, stage="fix-up",
                 memory_env={"AIHUB_URL": config.base_url(), "AIHUB_MEMORY_TOKEN": token})
             self._mut(task_id, lambda t: (t.execution.fixup_runs.append(run.id),
                                           setattr(t.execution, "message", f"{label} ({a.agent_name})…")))
             run = await self.runs.wait(run.id)
             self.runs.end_step(run.id)
+            self._check_budget_error(run.id)
             return run
         finally:
             self._tokens.pop(token, None)
@@ -771,14 +880,46 @@ class BrainRunner:
         task = self.brain.get(task_id)
         main = Path(task.execution.worktree_path)
         await worktree.commit_all(main, "AI-Hub: final changes")
-        if not task.test_command:
-            return True
         if task.execution.baseline_tests is False:   # report only: they were failing before the plan
             code, output, _ = await checks.run_tests(task.test_command, main)
             self._last_tests[task_id] = (code, output)
             self._record_tests(task_id)
-            return True
-        return await self._tests_or_fix(task_id, "at the end")
+        elif task.test_command and not await self._tests_or_fix(task_id, "at the end"):
+            return False
+        while task.controls.acceptance_command:
+            task = self.brain.get(task_id)
+            metrics = None
+            if task.execution.final_tests is True:
+                metrics = RunMetrics(test_command=task.test_command, test_exit_code=0,
+                                     test_output=task.execution.final_test_output)
+            receipt = await checks.acceptance(main, task.controls, task.execution.acceptance_baseline_exit, metrics)
+            self._mut(task_id, lambda t: setattr(t.execution, "acceptance", receipt))
+            if receipt.passed:
+                await worktree.commit_all(main, "AI-Hub: accepted changes")
+                return True
+            if task.controls.require_regression and receipt.baseline_exit != 1:
+                self._log_now(task_id, receipt.output.splitlines()[0])
+                return False
+            answer = await self._ask(task_id, "failure", [], f"The acceptance check failed:\n{_tail(receipt.output)}")
+            if answer.action in ("stop", "skip"):
+                return False
+            if answer.action == "retry":
+                prompt = (f"Repair the specific acceptance failure for this task: {task.request}\n\n"
+                          f"{checks.acceptance_brief(task.controls)}\n\n"
+                          f"Check: {task.controls.acceptance_command}\nOutput:\n{_tail(receipt.output)}")
+                await self._fixup(task_id, "Fix acceptance check", prompt)
+            # The worktree may now be different, so previous tests cannot verify it.
+            self._mut(task_id, lambda t: setattr(t.execution, "final_tests", None))
+            if task.test_command and not await self._tests_or_fix(task_id, "after the acceptance fix"):
+                return False
+        return True
+
+    def _check_budget_error(self, run_id: str) -> None:
+        for _, event in reversed(self.db.events(run_id)):
+            if event.kind == "user_message":
+                break
+            if event.kind == "error" and str(event.data.get("message", "")).startswith(BUDGET_PREFIX):
+                raise BudgetExceeded(event.data["message"])
 
     # ================= waiting for the user =================
 
@@ -851,8 +992,10 @@ class BrainRunner:
                 lines += ["", "These steps run at the same time in separate copies. Don't change their files:"]
                 lines += [f"- {o.title}: {', '.join(o.files) or 'files not listed'}" for o in others]
         if step.type == "review":
-            lines += ["", "Review everything the other steps changed. Fix small problems directly; describe bigger "
-                          "ones in your reply and in NOTES."]
+            lines += ["", "Review question: does this diff meet the task's acceptance criteria without breaking existing callers?",
+                      "Start with changed files, callers and relevant tests. Fix small issues directly and flag larger ones."]
+        if criteria := checks.acceptance_brief(task.controls):
+            lines += ["", criteria]
         notes = self.memory.search(f"{step.title} {step.brief}", workspace_id=task.workspace_id, task_id=task.id,
                                    folder=folder, files=step.files, limit=5)
         if notes:

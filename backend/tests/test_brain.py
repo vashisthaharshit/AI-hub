@@ -34,6 +34,14 @@ def test_unclear_request_is_unsure():
     assert size == "unsure" and reasons
 
 
+def test_focused_bug_with_regression_test_skips_ai_triage():
+    size, reasons = triage.rule_triage(
+        "Fix the cart subtotal bug. Buying three items priced at 5 currently reports 5. "
+        "Honor quantities, including zero, and add a regression test.")
+    assert size == "small"
+    assert "one focused fix, including its regression test" in reasons
+
+
 def test_parse_ai_triage():
     assert triage.parse_ai_answer('ok {"size": "big", "reason": "Two areas."}') == ("big", "Two areas.")
     assert triage.parse_ai_answer('{"size": "medium"}') is None
@@ -62,6 +70,25 @@ def test_review_step_is_added_last():
     review = plan.steps[-1]
     assert review.type == "review" and review.depends_on == ["s1", "s2"] and review.files == ["a.py", "b.py"]
     assert plan.waves[-1] == [review.id] and not plan.problems and not plan.single
+
+
+def test_proportional_plan_keeps_review_unless_a_focused_step_has_a_check():
+    work = PlanStep(id="s1", title="Fix it", brief="Edit a.py", done_when="The check passes",
+                    type="fix", difficulty="easy", files=["a.py"], check="python -m unittest")
+    signals = {"a.py": {"is_file": True}}
+    plan = planner.build_plan([work.model_copy(deep=True)], signals=signals, proportional=True)
+    assert plan.waves == [["s1"]] and not plan.problems
+    assert planner.build_plan([work.model_copy(deep=True)], proportional=True).waves == [["s1"], ["review"]]
+    work.check = None
+    assert planner.build_plan([work], signals=signals, proportional=True).waves == [["s1"], ["review"]]
+
+
+def test_proportional_plan_serializes_unknown_file_scope():
+    first = PlanStep(id="s1", title="Find it", brief="Locate the cause", done_when="Cause found",
+                     type="explore", difficulty="easy")
+    second = PlanStep(id="s2", title="Fix it", brief="Edit a.py", done_when="The check passes",
+                      type="fix", difficulty="easy", files=["a.py"])
+    assert planner.build_plan([first, second], proportional=True).waves == [["s1"], ["s2"], ["review"]]
 
 
 def test_problems():
@@ -165,6 +192,18 @@ def test_unsure_task_asks_the_cheap_model(tmp_path, repo):
     task = asyncio.run(b.create(BrainCreate(
         repo_path=str(repo), request="Make the reports page load the data for the selected customer and show totals per month")))
     assert task.state == "direct" and task.triage.how == "ai" and task.triage.reasons == ["One page."]
+    assert task.usage["triage"].calls == 1
+
+
+def test_one_call_budget_reserves_the_worker(tmp_path, repo):
+    from aihub.models import TaskBudget, TaskControls
+
+    b = brain(tmp_path, [])
+    task = asyncio.run(b.create(BrainCreate(
+        repo_path=str(repo), request="Make the reports page load the data for the selected customer and show totals per month",
+        controls=TaskControls(budget=TaskBudget(max_calls=1)))))
+    assert task.state == "direct"
+    assert not b.summarizer.calls and not task.usage
 
 
 def test_questions_then_plan(tmp_path, repo):

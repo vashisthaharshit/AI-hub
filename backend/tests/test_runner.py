@@ -133,6 +133,88 @@ def test_follow_up_continues_session(repo, tmp_path):
     asyncio.run(scenario())
 
 
+def test_manual_verification_context_uses_the_selected_agent_and_session(repo, tmp_path):
+    async def scenario():
+        adapter = FakeAdapter()
+        runs = make_manager(tmp_path, adapter)
+        command = f'"{sys.executable}" -c "raise SystemExit(\'regression detail\')"'
+        run = await runs.start(RunCreate(agent_id="fake", repo_path=str(repo), prompt="Fix it",
+                                         model="chosen", effort="low", test_command=command))
+        await wait_turn(runs, run.id)
+        await runs.follow_up(run.id, "Follow up")
+        await wait_turn(runs, run.id)
+        initial, initial_options = adapter.calls[0]
+        resumed, resumed_options = adapter.calls[1]
+        assert initial == "Fix it"
+        assert resumed.startswith("Follow up") and "regression detail" in resumed
+        assert (initial_options.model, initial_options.effort) == ("chosen", "low")
+        assert resumed_options.resume_session_id == "sess-1"
+        assert len(adapter.calls) == 2
+
+    asyncio.run(scenario())
+
+
+def test_manual_acceptance_records_regression_and_spend_limit(repo, tmp_path):
+    from aihub.models import TaskBudget, TaskControls
+    from aihub.usage import BudgetExceeded
+
+    async def scenario():
+        adapter = FakeAdapter()
+        runs = make_manager(tmp_path, adapter)
+        command = f'"{sys.executable}" -c "from pathlib import Path; assert Path(\'file1.txt\').exists()"'
+        run = await runs.start(RunCreate(agent_id="fake", repo_path=str(repo), prompt="Add the file",
+                                         controls=TaskControls(criteria=["Create file1.txt"],
+                                                               require_regression=True, acceptance_command=command,
+                                                               budget=TaskBudget(max_calls=1))))
+        await wait_turn(runs, run.id)
+        run = runs.db.get_run(run.id)
+        assert run.state == "succeeded" and run.metrics.acceptance.passed
+        assert run.metrics.acceptance.baseline_exit == 1
+        assert run.usage["implementation"].calls == 1 and run.usage["implementation"].pending == 0
+        assert "Create file1.txt" in adapter.calls[0][0]
+        with pytest.raises(BudgetExceeded, match="1 of 1"):
+            await runs.follow_up(run.id, "Try another edit")
+        assert len(adapter.calls) == 1
+
+    asyncio.run(scenario())
+
+
+def test_elapsed_budget_cancels_live_turn(repo, tmp_path):
+    from aihub.models import TaskBudget, TaskControls
+
+    class SlowAgent(FakeAdapter):
+        async def run(self, prompt, workdir, options=None):
+            yield AgentEvent(kind="session_started", data={"session_id": "slow"})
+            await asyncio.sleep(20)
+
+    async def scenario():
+        runs = make_manager(tmp_path, SlowAgent())
+        info = await runs.start(RunCreate(agent_id="fake", repo_path=str(repo), prompt="Wait",
+                                          controls=TaskControls(budget=TaskBudget(max_seconds=1))))
+        result = await asyncio.wait_for(runs.wait(info.id), 5)
+        assert result.state == "cancelled"
+        assert result.usage["implementation"].pending == 0
+        assert any("elapsed time limit" in event.data.get("message", "") for _, event in runs.db.events(info.id))
+
+    asyncio.run(scenario())
+
+
+def test_usd_budget_counts_failed_calls_and_does_not_guess_missing_prices(tmp_path):
+    from aihub.models import TaskBudget
+    from aihub.usage import BudgetExceeded, Meter
+
+    db = Database(tmp_path / "usage.db")
+    meter = Meter(db, "test", TaskBudget(max_usd=0.01))
+    started = meter.start("implementation")
+    meter.finish("implementation", started, RunResult(success=False, cost_usd=0.003))
+    started = meter.start("retry")
+    meter.finish("retry", started, None)
+    assert meter.totals()["implementation"].reported_usd == 0.003
+    with pytest.raises(BudgetExceeded, match="spend is incomplete"):
+        meter.start("retry")
+    db.close()
+
+
 def test_follow_up_rejected_while_running(repo, tmp_path):
     async def scenario():
         runs = make_manager(tmp_path, FakeAdapter(hang=True))

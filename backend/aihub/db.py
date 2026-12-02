@@ -20,8 +20,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from aihub.models import (
-    AgentEvent, AppGuide, AppInfo, AppManifest, BrainTask, RunInfo, RunMetrics, RunResult, Workspace,
+    AgentEvent, AppGuide, AppInfo, AppManifest, BrainTask, RunInfo, RunMetrics, RunResult, TaskControls, Workspace,
 )
+from aihub.usage import Meter
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -147,6 +148,7 @@ ADDED_COLUMNS = {
     "workspace_id": "TEXT",
     "origin": "TEXT NOT NULL DEFAULT 'manual'",
     "brain_task_id": "TEXT",
+    "controls_json": "TEXT",
 }
 
 # Same idea for Brain tasks.
@@ -207,12 +209,12 @@ class Database:
             self.conn.execute(
                 "INSERT INTO runs (id, agent_id, repo_path, prompt, state, branch, worktree_path,"
                 " created_at, base_commit, supervised, test_command, model, effort, kind, app_id, label,"
-                " workspace_id, origin, brain_task_id)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " workspace_id, origin, brain_task_id, controls_json)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (run.id, run.agent_id, run.repo_path, run.prompt, run.state, run.branch,
                  run.worktree_path, run.created_at, run.base_commit, int(run.supervised),
                  run.test_command, run.model, run.effort, run.kind, run.app_id, run.label,
-                 run.workspace_id, run.origin, run.brain_task_id),
+                 run.workspace_id, run.origin, run.brain_task_id, run.controls.model_dump_json()),
             )
 
     def update_run(self, run_id: str, **fields) -> None:
@@ -230,7 +232,11 @@ class Database:
 
     def get_run(self, run_id: str) -> RunInfo | None:
         row = self.conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
-        return _row_to_run(row) if row else None
+        if not row:
+            return None
+        run = _row_to_run(row)
+        run.usage = Meter(self, run.brain_task_id or run.id).totals()
+        return run
 
     def list_runs(self, limit: int = 50, kind: str | None = "task", app_id: str | None = None,
                   workspace_id: str | None = None, origin: str | None = None,
@@ -298,12 +304,16 @@ class Database:
                 " VALUES (?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(id) DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at,"
                 " workspace_id = excluded.workspace_id",
-                (task.id, task.repo_path, task.model_dump_json(), task.created_at, task.updated_at, task.workspace_id),
+                (task.id, task.repo_path, task.model_dump_json(exclude={"usage"}), task.created_at, task.updated_at, task.workspace_id),
             )
 
     def get_brain_task(self, task_id: str) -> BrainTask | None:
         row = self.conn.execute("SELECT data_json FROM brain_tasks WHERE id = ?", (task_id,)).fetchone()
-        return BrainTask.model_validate_json(row["data_json"]) if row else None
+        if not row:
+            return None
+        task = BrainTask.model_validate_json(row["data_json"])
+        task.usage = Meter(self, task_id).totals()
+        return task
 
     def list_brain_tasks(self, limit: int = 50, workspace_id: str | None = None) -> list[BrainTask]:
         sql, args = "SELECT data_json FROM brain_tasks", []
@@ -369,6 +379,8 @@ class Database:
     def delete_brain_task(self, task_id: str) -> None:
         with self.conn:
             self.conn.execute("DELETE FROM brain_tasks WHERE id = ?", (task_id,))
+            if not self.conn.execute("SELECT 1 FROM runs WHERE brain_task_id = ? LIMIT 1", (task_id,)).fetchone():
+                self.conn.execute("DELETE FROM settings WHERE key = ?", (Meter(self, task_id).key,))
 
     # ---------- project memory ----------
 
@@ -425,7 +437,8 @@ class Database:
             "SELECT step_type, difficulty, tier,"
             " SUM(CASE WHEN passed = 1 AND evidence IN ('verified', 'tests') THEN 1 ELSE 0 END) AS passed,"
             " SUM(CASE WHEN passed = 0 OR evidence IN ('verified', 'tests') THEN 1 ELSE 0 END) AS total,"
-            " SUM(CASE WHEN passed = 1 AND (evidence IS NULL OR evidence = 'self') THEN 1 ELSE 0 END) AS unverified"
+            " SUM(CASE WHEN passed = 1 AND (evidence IS NULL OR evidence = 'self') THEN 1 ELSE 0 END) AS unverified,"
+            " COUNT(cost_usd) AS priced, COUNT(*) AS attempts, SUM(cost_usd) AS reported_usd"
             " FROM step_log GROUP BY step_type, difficulty, tier ORDER BY step_type, difficulty, tier").fetchall()
         return [dict(r) for r in rows]
 
@@ -452,8 +465,16 @@ class Database:
 
     def delete_run(self, run_id: str) -> None:
         with self.conn:  # one transaction: both go, or neither
+            row = self.conn.execute("SELECT brain_task_id FROM runs WHERE id = ?", (run_id,)).fetchone()
             self.conn.execute("DELETE FROM run_events WHERE run_id = ?", (run_id,))
             self.conn.execute("DELETE FROM runs WHERE id = ?", (run_id,))
+            self.conn.execute("DELETE FROM settings WHERE key = ?", (Meter(self, run_id).key,))
+            self.conn.execute("DELETE FROM settings WHERE key = ?", (f"acceptance_baseline:{run_id}",))
+            if row and (task_id := row["brain_task_id"]) and not self.conn.execute(
+                "SELECT 1 FROM brain_tasks WHERE id = ? UNION SELECT 1 FROM runs WHERE brain_task_id = ? LIMIT 1",
+                (task_id, task_id),
+            ).fetchone():
+                self.conn.execute("DELETE FROM settings WHERE key = ?", (Meter(self, task_id).key,))
 
     # ---------- apps ----------
 
@@ -514,6 +535,7 @@ def _row_to_run(row: sqlite3.Row) -> RunInfo:
         outcome=row["outcome"], model=row["model"], effort=row["effort"],
         kind=row["kind"] or "task", app_id=row["app_id"], label=row["label"],
         workspace_id=row["workspace_id"], origin=row["origin"] or "manual", brain_task_id=row["brain_task_id"],
+        controls=TaskControls.model_validate_json(row["controls_json"]) if row["controls_json"] else TaskControls(),
     )
 
 

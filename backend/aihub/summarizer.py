@@ -25,8 +25,9 @@ from pathlib import Path
 from aihub.agents.base import RunOptions
 from aihub.agents.registry import AgentRegistry
 from aihub.db import Database
-from aihub.models import SummarySettings, SummaryTest
+from aihub.models import RunResult, SummarySettings, SummaryTest
 from aihub.secrets_store import SecretStore
+from aihub.usage import summary_result
 
 # name -> (label, default base URL). The URL can be changed with an
 # environment variable (AIHUB_GROQ_BASE_URL...), which the tests use.
@@ -115,7 +116,11 @@ class Summarizer:
         # An empty temp folder: the agent can't touch any real files.
         with tempfile.TemporaryDirectory() as tmp:
             options = RunOptions(model=s.model, effort=s.effort, max_turns=1)
-            events = [e async for e in adapter.run(f"{instructions}\n\n---\n\n{text}", Path(tmp), options)]
+            events = []
+            async for event in adapter.run(f"{instructions}\n\n---\n\n{text}", Path(tmp), options):
+                events.append(event)
+                if event.kind == "result" and (report := summary_result.get()):
+                    report(RunResult.model_validate(event.data))
         result = next((e for e in events if e.kind == "result"), None)
         if result and result.data.get("success") and result.data.get("summary"):
             return str(result.data["summary"]).strip()
@@ -139,6 +144,10 @@ class Summarizer:
             "max_tokens": max_tokens,
         }
         data = await asyncio.to_thread(_request, "POST", f"{base_url(s.provider)}/chat/completions", key, body)
+        if report := summary_result.get():
+            usage = data.get("usage") or {}
+            report(RunResult(success=bool(data.get("choices")), input_tokens=usage.get("prompt_tokens"),
+                             output_tokens=usage.get("completion_tokens"), cost_usd=usage.get("cost")))
         try:
             content = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
