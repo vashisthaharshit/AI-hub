@@ -4,7 +4,7 @@
 import { useState, type FormEvent } from "react";
 import { api, errorText } from "../api/client";
 import type { AgentStatus, RunInfo, Workspace } from "../api/types";
-import { AcceptanceFields, emptyControls } from "./TaskControls";
+import { AcceptanceFields, BudgetFields, emptyControls } from "./TaskControls";
 import { isUsable } from "../hooks/useAgents";
 import { agentColor, tint } from "../lib/theme";
 import { ModelPicker } from "./ModelSelect";
@@ -143,6 +143,7 @@ export function NewTaskForm({ workspace, agents, onCreated, onWorkspaceChanged }
             <summary className="text-sm text-zinc-300">More options</summary>
             <div className="mt-3 grid gap-3 pb-1">
               <AcceptanceFields value={controls} onChange={setControls} />
+              <BudgetFields value={controls.budget} onChange={(budget) => setControls({ ...controls, budget })} />
               <label className="flex flex-col gap-1.5">
                 <span className="text-sm font-medium">Test command</span>
                 <input

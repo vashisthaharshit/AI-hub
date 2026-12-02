@@ -647,4 +647,6 @@ export interface BrainLearning {
   stats: StepStat[];
   adjustments: string[];
   triage_overrides: Record<string, number>;
+  tool_use?: Record<string, Record<string, number>>;
+  steps_by_agent?: Record<string, number>;
 }

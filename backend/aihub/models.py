@@ -826,6 +826,8 @@ class BrainLearning(BaseModel):
     stats: list[StepStat] = Field(default_factory=list)
     adjustments: list[str] = Field(default_factory=list)     # what the router now does differently
     triage_overrides: dict[str, int] = Field(default_factory=dict)
+    tool_use: dict[str, dict[str, int]] = Field(default_factory=dict)  # agent -> memory/graph tool -> calls
+    steps_by_agent: dict[str, int] = Field(default_factory=dict)       # attempts per agent, to compare with tool_use
 
 
 BrainTask.model_rebuild()

@@ -89,6 +89,14 @@ def count_override(db: Database, kind: str) -> None:
     db.set_setting("brain_overrides", data)
 
 
+def count_tool_use(db: Database, agent_id: str, tool: str) -> None:
+    """Memory/graph tool calls per agent: shows whether agents actually use them."""
+    data = db.get_setting("memory_tool_use", {}) or {}
+    tools = data.setdefault(agent_id, {})
+    tools[tool] = int(tools.get(tool, 0)) + 1
+    db.set_setting("memory_tool_use", data)
+
+
 def summary(db: Database) -> BrainLearning:
     stats = load(db)
     unverified = {(r["step_type"], r["difficulty"], r["tier"]): int(r["unverified"] or 0) for r in db.step_stats()}
@@ -101,4 +109,6 @@ def summary(db: Database) -> BrainLearning:
             if why and new != level:
                 adjustments.append(f"{difficulty} {step_type} steps: {TIERS[level]} → {TIERS[new]} model ({why})")
     return BrainLearning(stats=rows, adjustments=adjustments,
-                         triage_overrides=db.get_setting("brain_overrides", {}) or {})
+                         triage_overrides=db.get_setting("brain_overrides", {}) or {},
+                         tool_use=db.get_setting("memory_tool_use", {}) or {},
+                         steps_by_agent=db.steps_by_agent())

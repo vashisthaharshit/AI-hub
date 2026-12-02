@@ -221,13 +221,16 @@ command or the tests passed), so it doesn't learn from steps nobody checked. See
 
 **Acceptance and budgets.** In Brain and Manual, add a list of requirements and an optional acceptance command.
 A configured command must pass before you can keep the work. For a regression check, supply a command that
-returns exit code 1 on the starting commit and 0 after the fix. The task view records both results. Brain also
-lets you cap invocations, total elapsed time from the first invocation or plan start, and reported USD. The USD
+returns exit code 1 on the starting commit and 0 after the fix. The task view records both results. Both
+let you cap invocations, total elapsed time from the first invocation or plan start, and reported USD. The USD
 limit is checked between invocations, so an individual call can go over it. If prices are missing, set an
 invocation limit. Stop a plan before editing its budget. Usage is shown by phase where the provider reports it.
 
 **Repeatable benchmarks.** Run `backend/scripts/benchmark_workflows.py` from Python 3.11+ with
-`--scratch backend/.pytest_cache/benchmark --agent claude-code --model haiku --repeat 3`. Repeated runs vary order
+`--agent claude-code --model haiku --repeat 3`. Trial repos go to a temp folder by default; if you pass `--scratch`,
+keep it outside any git repo (Codex's sandbox may not write inside one). Each trial has 300 seconds by default
+(`--timeout`); a row with `timed_out_after_work` did the work but needs a longer limit, and `no_changes` plus the
+per-call `trace` show why an agent changed nothing. Repeated runs vary order
 using the same seed. The JSONL summary includes cost per successful task when every trial reports a cost.
 Use `--repo <local-repo> --manifest <cases.json>` to benchmark your own committed project. The manifest contains
 `test_command` and `tasks`. Each named task defines `prompt`, `allowed_paths`, and `checks` as a list of argv arrays.

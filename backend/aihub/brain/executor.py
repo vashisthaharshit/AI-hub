@@ -58,6 +58,11 @@ MAX_LOG = 200
 USD_SERIAL_SHARE = 0.3   # below this share of the USD budget left, parallel steps run one at a time
 
 
+def run_one_by_one(steps: int, max_usd: float | None, spent_usd: float) -> bool:
+    """Parallel steps go one at a time only with a USD cap and less than USD_SERIAL_SHARE of it left."""
+    return steps > 1 and max_usd is not None and max_usd - spent_usd < max_usd * USD_SERIAL_SHARE
+
+
 def is_worktree(folder: Path) -> bool:
     """A real git copy: the folder AND its .git link. On Windows a failed delete can
     leave the folder without .git, and git commands there fail with "not a git repository"."""
@@ -251,6 +256,9 @@ class BrainRunner:
             raise PermissionError("Invalid memory token")
         task_id, step_id, folder = entry
         task = self.brain.get(task_id)
+        progress = task.execution.steps.get(step_id) if task.execution else None
+        run = self.db.get_run(progress.run_id) if progress and progress.run_id else None
+        learning.count_tool_use(self.db, run.agent_id if run else "unknown", tool)
         if tool == "find_code":
             name = str(args.get("name", ""))
             text = await asyncio.to_thread(self.memory.code.find, Path(folder), name)
@@ -674,9 +682,8 @@ class BrainRunner:
                 t, sid, branch=b, worktree_path=str(p), merged=False, run_id=None))
         # With a USD cap, go one step at a time only when little of it is left: spend is checked
         # between invocations, so parallel steps near the cap could overshoot it together.
-        cap = task.controls.budget.max_usd
         spent = sum(stage.reported_usd for stage in meter.totals().values())
-        one_by_one = len(todo) > 1 and cap is not None and cap - spent < cap * USD_SERIAL_SHARE
+        one_by_one = run_one_by_one(len(todo), task.controls.budget.max_usd, spent)
         if one_by_one:
             self._log_now(task_id, f"Running {len(todo)} steps one at a time: less than "
                                    f"{int(USD_SERIAL_SHARE * 100)}% of the USD budget is left.")

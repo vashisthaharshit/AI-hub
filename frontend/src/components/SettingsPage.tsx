@@ -324,6 +324,7 @@ function BrainLearningPanel() {
   }, []);
   if (!data) return null;
   const overrides = Object.entries(data.triage_overrides);
+  const toolAgents = Object.keys({ ...(data.steps_by_agent ?? {}), ...(data.tool_use ?? {}) });
   return (
     <section className="mt-6 space-y-3 border-t border-zinc-800 pt-6">
       <div>
@@ -375,6 +376,22 @@ function BrainLearningPanel() {
         <ul className="list-disc space-y-0.5 pl-5 text-sm text-zinc-300">
           {data.adjustments.map((a) => <li key={a}>{a}</li>)}
         </ul>
+      )}
+      {toolAgents.length > 0 && (
+        <div className="text-xs text-zinc-500">
+          <p>Code map and memory tools used by agents during Brain steps:</p>
+          <ul className="mt-1 space-y-0.5">
+            {toolAgents.map((agent) => {
+              const tools = Object.entries(data.tool_use?.[agent] ?? {});
+              return (
+                <li key={agent}>
+                  {agent}: {data.steps_by_agent?.[agent] ?? 0} step attempts,{" "}
+                  {tools.length ? tools.map(([t, n]) => `${t} ×${n}`).join(", ") : "no tool calls"}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       )}
       {overrides.length > 0 && (
         <p className="text-xs text-zinc-500">

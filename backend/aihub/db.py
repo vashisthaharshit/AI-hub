@@ -463,6 +463,10 @@ class Database:
         ).fetchall()
         return [(r["agent_id"], json.loads(r["data_json"])) for r in rows]
 
+    def steps_by_agent(self) -> dict[str, int]:
+        rows = self.conn.execute("SELECT agent_id, COUNT(*) AS n FROM step_log GROUP BY agent_id").fetchall()
+        return {r["agent_id"]: r["n"] for r in rows}
+
     def delete_run(self, run_id: str) -> None:
         with self.conn:  # one transaction: both go, or neither
             row = self.conn.execute("SELECT brain_task_id FROM runs WHERE id = ?", (run_id,)).fetchone()

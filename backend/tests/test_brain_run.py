@@ -521,3 +521,25 @@ def test_continue_after_a_half_deleted_step_copy(tmp_path, repo, monkeypatch):
         assert any("was lost before its work was saved" in e.text for e in task.execution.log)
 
     asyncio.run(go())
+
+
+def test_parallel_steps_go_one_by_one_only_when_usd_budget_is_low():
+    from aihub.brain.executor import run_one_by_one
+
+    assert not run_one_by_one(3, None, 5.0)          # no USD cap: always parallel
+    assert not run_one_by_one(3, 1.0, 0.0)           # whole budget left
+    assert not run_one_by_one(3, 1.0, 0.7)           # exactly 30% left
+    assert run_one_by_one(3, 1.0, 0.75)              # under 30% left
+    assert not run_one_by_one(1, 1.0, 0.99)          # a single step has nothing to serialize
+
+
+def test_learning_counts_memory_tool_use_per_agent(tmp_path):
+    db = Database(tmp_path / "a.db")
+    learning.record(db, workspace_id="ws", task_id="t", step_type="build", difficulty="easy", agent_id="codex",
+                    model="m", tier="small", mode="balanced", passed=True, attempt=1, evidence="verified")
+    learning.count_tool_use(db, "claude-code", "related")
+    learning.count_tool_use(db, "claude-code", "related")
+    learning.count_tool_use(db, "claude-code", "add_note")
+    summary = learning.summary(db)
+    assert summary.tool_use == {"claude-code": {"related": 2, "add_note": 1}}
+    assert summary.steps_by_agent == {"codex": 1}

@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import os
 import random
 import shlex
 import statistics
@@ -61,13 +62,21 @@ TASKS = {
 }
 
 
+TRACE_ITEMS = 12
+
+
+# The script's own checks never write __pycache__ (agents' sandboxes can leave folders we can't delete).
+QUIET_ENV = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+
+
 def command(folder, *args, check=True):
-    return subprocess.run(args, cwd=folder, check=check, capture_output=True, text=True, timeout=30)
+    return subprocess.run(args, cwd=folder, check=check, capture_output=True, text=True, timeout=30, env=QUIET_ENV)
 
 
 def smoke_check(folder, test_command):
     try:
-        return subprocess.run(test_command, shell=True, cwd=folder, capture_output=True, timeout=120).returncode == 0
+        return subprocess.run(test_command, shell=True, cwd=folder, capture_output=True, timeout=120,
+                              env=QUIET_ENV).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -137,7 +146,7 @@ async def trial(args, root, name, mode):
 
     async def observe(prompt, folder, options):
         call = {"model": options.model, "effort": options.effort, "prompt_bytes": len(prompt.encode()),
-                "resumed": bool(options.resume_session_id), "result": None, "events": {}}
+                "resumed": bool(options.resume_session_id), "result": None, "events": {}, "trace": []}
         calls.append(call)
         async for event in actual_run(prompt, folder, options):
             counts = call["events"]
@@ -148,6 +157,13 @@ async def trial(args, root, name, mode):
                 call["error"] = str(event.data.get("message", ""))[:300]
             if event.kind == "tool_result" and event.data.get("is_error"):
                 call["tool_error"] = str(event.data.get("output", ""))[-400:]
+            # A short trace, so a trial that "succeeded" without changing anything can be explained.
+            if event.kind == "tool_call" and len(call["trace"]) < TRACE_ITEMS:
+                call["trace"].append(f"call {event.data.get('name')}: {str(event.data.get('input', ''))[:160]}")
+            elif event.kind == "tool_result" and len(call["trace"]) < TRACE_ITEMS:
+                call["trace"].append(f"result: {str(event.data.get('output', ''))[-200:]}")
+            elif event.kind == "text":
+                call["last_text"] = str(event.data.get("text", ""))[-400:]
             yield event
 
     adapter.run = observe
@@ -237,6 +253,9 @@ async def trial(args, root, name, mode):
         "success": all(passed) and smoke and not unrelated and state in ("done", "succeeded"),
         "seconds": round(elapsed, 3), "calls": calls, "retries": retries, "totals": totals,
         "reported_subtotals": reported, "error": error,
+        # The work was right but the time limit hit first: raise --timeout rather than blame the agent.
+        "timed_out_after_work": bool(error and error.startswith("TimeoutError") and passed and all(passed)),
+        "no_changes": not changed,
     }
 
 
@@ -248,8 +267,9 @@ def main():
     parser.add_argument("--effort")
     parser.add_argument("--task", action="append")
     parser.add_argument("--mode", choices=("standalone", "manual", "brain"), action="append")
-    parser.add_argument("--timeout", type=int, default=120)
-    parser.add_argument("--scratch", type=Path, required=True)
+    parser.add_argument("--timeout", type=int, default=300, help="Seconds per trial (agents can be slow to start)")
+    parser.add_argument("--scratch", type=Path, default=Path(tempfile.gettempdir()) / "aihub-benchmark",
+                        help="Folder for trial repos; keep it outside any git repo")
     parser.add_argument("--repeat", type=int, default=1, help="Trials per task and workflow")
     parser.add_argument("--seed", type=int, default=683, help="Run order seed when repeating")
     parser.add_argument("--repo", type=Path, help="Local source repository for a custom case manifest")
@@ -257,6 +277,11 @@ def main():
     args = parser.parse_args()
     sys.path.insert(0, str(args.backend.resolve()))
     args.scratch.mkdir(parents=True, exist_ok=True)
+    inside = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=args.scratch,
+                            capture_output=True, text=True)
+    if inside.returncode == 0:
+        print(f"Warning: --scratch is inside the git repo {inside.stdout.strip()}. Some agents (Codex's sandbox) "
+              "may not write there; use a folder outside any repo.", file=sys.stderr)
     if args.repeat < 1:
         parser.error("--repeat must be at least 1")
     if bool(args.repo) != bool(args.manifest):
@@ -288,7 +313,8 @@ def main():
         if args.repeat > 1:
             ordering.shuffle(cases)
         for task, mode in cases:
-            with tempfile.TemporaryDirectory(dir=args.scratch.resolve()) as tmp:
+            # ignore_cleanup_errors: a folder an agent's sandbox locked must not stop the whole benchmark
+            with tempfile.TemporaryDirectory(dir=args.scratch.resolve(), ignore_cleanup_errors=True) as tmp:
                 row = asyncio.run(trial(args, Path(tmp), task, mode))
                 row["repeat"] = repeat
                 rows.append(row)
