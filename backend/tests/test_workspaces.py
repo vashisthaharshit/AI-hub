@@ -44,7 +44,7 @@ def test_create_reuse_and_edit(tmp_path):
 
 def test_not_a_repo(tmp_path):
     db = Database(tmp_path / "a.db")
-    with pytest.raises(WorkspaceError, match="isn't a Git repository"):
+    with pytest.raises(WorkspaceError, match="Set it up for me"):   # a plain folder: AI-Hub offers to set up git
         asyncio.run(workspaces.create(db, WorkspaceCreate(repo_path=str(tmp_path))))
 
 

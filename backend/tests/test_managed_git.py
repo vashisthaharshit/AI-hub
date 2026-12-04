@@ -45,6 +45,7 @@ def test_setup_makes_local_save_points_without_touching_files(plain):
     assert saved == ["app.py"]                       # no junk, no secrets
     assert not (plain / ".gitignore").exists()      # rules live in .git/info/exclude
     assert git(plain, "remote").strip() == ""       # nothing to push to
+    assert git(plain, "config", "core.autocrlf").strip() == "false"   # line endings never rewritten
     assert (plain / ".env").read_bytes() == b"SECRET=1\n"
 
 

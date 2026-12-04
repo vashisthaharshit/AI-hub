@@ -154,6 +154,9 @@ async def setup_managed(path: Path) -> Path:
         exclude.write_text(old.rstrip() + "\n\n# Added by AI-Hub: never saved in the local save points\n"
                            + "\n".join(MANAGED_EXCLUDES) + "\n", encoding="utf-8")
         await _git("config", MANAGED_KEY, "true", cwd=path)
+        # Never rewrite line endings (Windows git turns LF into CRLF on checkout by default):
+        # files must stay byte for byte as the user and the agents wrote them.
+        await _git("config", "core.autocrlf", "false", cwd=path)
         root = path
     else:
         root = Path(state["root"])
