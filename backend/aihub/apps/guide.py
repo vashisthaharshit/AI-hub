@@ -35,7 +35,7 @@ from aihub.models import (
     AgentStatus, AppCommand, AppGuide, AppInfo, AppManifest, CommandForm, FieldChoice, FormField, GuideExample,
     GuideStep, SummarySettings,
 )
-from aihub.summarizer import Summarizer, SummaryError
+from aihub.summarizer import Summarizer, SummaryError, free_usable
 
 README_CHARS = 3500   # how much of the README the model sees
 SETUP_CHARS = 1200    # and of SETUP.md / INSTALL.md
@@ -380,16 +380,18 @@ class Guides:
             if saved and saved.fingerprint == print_ and not force:
                 return saved
             settings = await pick_writer(self.summarizer, self.registry, self.db.hidden_models())
-            if settings is None:
+            if settings is None and not free_usable(self.summarizer, "guide"):
                 raise GuideError("No AI is available to write the guide. Sign in to Claude Code, Codex or Antigravity, "
-                                 "or set a summary model in Settings.")
+                                 "or set a summary model or free models in Settings.")
             try:
-                answer = await self.summarizer.complete(INSTRUCTIONS, text, settings, MAX_ANSWER_TOKENS)
+                answer, made_by = await self.summarizer.ask(
+                    "guide", INSTRUCTIONS, text, settings, MAX_ANSWER_TOKENS,
+                    validate=lambda a: parse_answer(a, app.manifest.commands))
             except SummaryError as exc:
                 raise GuideError(f"Couldn't write the guide: {exc}") from None
             parsed = parse_answer(answer, app.manifest.commands)
             guide = AppGuide(
-                **parsed, source="ai", made_by=self.summarizer.describe(settings),
+                **parsed, source="ai", made_by=made_by,
                 fingerprint=print_, created_at=now_iso(),
             )
             self.db.set_app_guide(app.id, guide)

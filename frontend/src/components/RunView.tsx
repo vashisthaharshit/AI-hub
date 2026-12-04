@@ -276,6 +276,13 @@ function DeleteButton({ kept, onDelete }: { kept: boolean; onDelete: () => void 
 }
 
 function OutcomeBanner({ run }: { run: RunInfo }) {
+  if (run.outcome === "kept" && run.applied) {
+    return (
+      <p className="mt-3 rounded-lg bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+        Kept. The changes are now in your project folder.
+      </p>
+    );
+  }
   if (run.outcome === "kept") {
     return (
       <p className="mt-3 rounded-lg bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">

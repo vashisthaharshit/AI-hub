@@ -208,6 +208,14 @@ class BrainRunner:
             raise BrainError("The acceptance check must pass before keeping this task.")
         folder = Path(ex.worktree_path)
         await worktree.commit_all(folder, f"AI-Hub Brain: {self._first_line(task.request)}\n\nBrain task {task.id}")
+        applied = False
+        if await worktree.is_managed(Path(task.repo_path)):
+            # AI-Hub set up git for this folder: put the work straight into it (no merging by hand)
+            try:
+                await worktree.apply_branch(Path(task.repo_path), ex.branch)
+            except worktree.GitError as exc:
+                raise BrainError(str(exc)) from None
+            applied = True
         promoted = self.memory.promote(task.id, folder)
         await self._remove_step_worktrees(task, delete_branches=True)
         leftover = None
@@ -219,7 +227,8 @@ class BrainRunner:
             t.execution.state, t.execution.worktree_path = "kept", None
             if leftover:
                 self._log(t.execution, f"Note: {leftover}")
-            t.execution.message = (f"Kept on branch {ex.branch}. Merge it into your branch with: git merge {ex.branch}"
+            t.execution.message = (("Kept. The changes are now in your project folder." if applied else
+                                    f"Kept on branch {ex.branch}. Merge it into your branch with: git merge {ex.branch}")
                                    + (f" · {promoted} note{'s' if promoted != 1 else ''} saved to project memory." if promoted else ""))
             t.execution.finished_at = t.execution.finished_at or now_iso()
             self._log(t.execution, "Kept the work.")
@@ -390,8 +399,11 @@ class BrainRunner:
             await worktree._git("worktree", "add", str(path), branch, cwd=repo)
             base = ex.base_commit
         else:
+            if await worktree.is_managed(repo):   # save the user's own edits: the plan starts from them
+                await worktree.save_point(repo, "AI-Hub: your changes (saved before a Brain task)")
             base = await worktree.head_commit(repo)
             await worktree._git("worktree", "add", "-b", branch, str(path), base, cwd=repo)
+        await worktree.copy_local_files(repo, path)
 
         def setup(t: BrainTask) -> None:
             e = t.execution
@@ -677,6 +689,7 @@ class BrainRunner:
             except worktree.GitError:
                 pass
             await worktree._git("worktree", "add", "-b", branch, str(path), base, cwd=repo)
+            await worktree.copy_local_files(repo, path)
             folders[sid] = path
             self._mut(task_id, lambda t, sid=sid, b=branch, p=path: self._set_step(
                 t, sid, branch=b, worktree_path=str(p), merged=False, run_id=None))

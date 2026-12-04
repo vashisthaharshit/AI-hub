@@ -13,7 +13,7 @@ from pathlib import Path
 
 from aihub import worktree
 from aihub.db import Database, now_iso
-from aihub.models import Workspace, WorkspaceCreate, WorkspaceEdit
+from aihub.models import FolderCheck, Workspace, WorkspaceCreate, WorkspaceEdit
 
 COLORS = ("sky", "violet", "emerald", "amber", "rose", "cyan", "fuchsia", "lime")
 
@@ -40,13 +40,29 @@ def ensure_for_repo(db: Database, repo: str, name: str | None = None, test_comma
     return db.get_workspace(ws.id)
 
 
+async def check_folder(path: str) -> FolderCheck:
+    return FolderCheck(**await worktree.folder_state(Path(path)))
+
+
 async def create(db: Database, req: WorkspaceCreate) -> Workspace:
+    folder = Path(req.repo_path).expanduser()
+    if req.setup_git:
+        try:
+            await worktree.setup_managed(folder)
+        except worktree.GitError as exc:
+            raise WorkspaceError(str(exc)) from None
     try:
-        repo = await worktree.repo_root(Path(req.repo_path).expanduser())
-    except worktree.GitError as exc:
+        repo = await worktree.repo_root(folder)
+    except worktree.GitError:
+        state = await worktree.folder_state(folder)
+        if state["state"] == "git_missing":
+            raise WorkspaceError("Git isn't installed. Install it (winget install --id Git.Git -e, or git-scm.com), "
+                                 "then restart AI-Hub.") from None
+        if state["state"] == "missing":
+            raise WorkspaceError(f"Folder not found: {folder}") from None
         raise WorkspaceError(
-            f"That folder isn't a Git repository with at least one commit. ({exc})\n"
-            "Tip: in that folder run `git init`, then `git add -A` and `git commit -m start`.") from None
+            "This folder doesn't have save points yet. Tick \"Set it up for me\" and AI-Hub will keep local "
+            "save points in a hidden .git folder (nothing is uploaded).") from None
     existing = db.get_workspace_by_repo(str(repo))
     if existing:
         return existing

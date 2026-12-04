@@ -236,6 +236,90 @@ class SummaryTest(BaseModel):
     error: str | None = None
 
 
+# ---------- Settings: free models (your own free-tier keys) ----------
+
+# The small jobs free models can take over. Each can be switched off in Settings.
+FREE_JOBS = ("handoff", "triage", "planning", "guide")
+
+
+class FreeChoice(BaseModel):
+    """One free model in the list AI-Hub tries, e.g. groq + llama-3.3-70b-versatile."""
+
+    provider: str
+    model: str
+
+
+class FreeSettings(BaseModel):
+    """Send AI-Hub's small jobs to free models first.
+
+    ladder   -> the free models to try, in order; on a rate limit, an error or a
+                badly shaped answer AI-Hub moves on to the next one
+    jobs     -> which small jobs may use them (see FREE_JOBS)
+    fallback -> when every free model fails, use the summary model / your own agent
+    """
+
+    enabled: bool = False
+    ladder: list[FreeChoice] = Field(default_factory=list, max_length=8)
+    jobs: dict[str, bool] = Field(default_factory=lambda: {job: True for job in FREE_JOBS})
+    fallback: bool = True
+    custom_base_url: str | None = None   # "My own server": Ollama, LM Studio or any OpenAI-compatible URL
+
+
+class FreeModel(BaseModel):
+    """A free model a provider offers to the user's key (for the picker)."""
+
+    provider: str
+    id: str
+    name: str
+    family: str            # Llama, Qwen, DeepSeek... (the chips in the picker)
+    context: int | None = None
+    tools: bool | None = None   # can it call tools? None = the provider doesn't say
+
+
+class FreeProviderInfo(BaseModel):
+    id: str
+    label: str
+    signup_url: str
+    note: str
+    needs_key: bool
+    key_saved: bool
+    models: list[FreeModel] = Field(default_factory=list)
+    fetched_at: str | None = None
+    error: str | None = None
+
+
+class FreeLimit(BaseModel):
+    """What a provider last told us about a model's limits (from its response headers)."""
+
+    remaining_requests: int | None = None
+    remaining_tokens: int | None = None
+    tokens_reset_at: float | None = None    # unix time
+    cooldown_until: float | None = None     # unix time: skipped until then (rate limit or error)
+    last_error: str | None = None
+    last_ok_at: float | None = None
+
+
+class FreeView(BaseModel):
+    settings: FreeSettings
+    providers: list[FreeProviderInfo]
+    limits: dict[str, FreeLimit]   # "provider/model" -> limits
+    keyring_available: bool
+
+
+class FreeTestRequest(BaseModel):
+    provider: str | None = None   # empty -> try the whole list in order, like a real job
+    model: str | None = None
+
+
+class FreeTest(BaseModel):
+    ok: bool
+    answer: str | None = None
+    used: str | None = None
+    duration_ms: int | None = None
+    error: str | None = None
+    tried: list[str] = Field(default_factory=list)   # "Groq · x (free): rate limit..." for each skipped model
+
+
 class ApprovalDecision(BaseModel):
     allow: bool
     message: str | None = None  # optional reason, shown to the agent when denying
@@ -281,6 +365,7 @@ class RunInfo(BaseModel):
     result: RunResult | None = None     # result of the latest turn
     metrics: RunMetrics | None = None   # measured after the latest turn
     outcome: RunOutcome | None = None   # set once the user keeps or discards the work
+    applied: bool = False               # kept AND put into the user's folder (repos AI-Hub manages)
     # "task" = Manual mode (own worktree). "app" = a connected app's command,
     # run IN the app's folder (its data must stay in one place): no keep/discard.
     # "step" = one step of a Brain plan, run in a worktree the Brain manages
@@ -709,6 +794,20 @@ class WorkspaceCreate(BaseModel):
     name: str | None = None            # default: the folder's name
     test_command: str | None = None
     color: str | None = None
+    setup_git: bool = False            # folder without Git: let AI-Hub set up local save points
+
+
+class FolderCheckRequest(BaseModel):
+    path: str = Field(min_length=1)
+
+
+class FolderCheck(BaseModel):
+    """Can this folder be a workspace as it is? (worktree.folder_state)"""
+
+    state: Literal["ready", "no_git", "no_commits", "broken", "missing", "git_missing"]
+    root: str | None = None      # the repo's top folder; may be a parent of the chosen folder
+    managed: bool = False        # AI-Hub keeps its save points (set up by AI-Hub)
+    error: str | None = None
 
 
 class WorkspaceEdit(BaseModel):

@@ -4,7 +4,7 @@
 
 import type {
   AgentStatus, AppConnect, BrainAction, BrainCreate, BrainLearning, BrainMode, BrainSettings, BrainTask, MemoryNote, PlanStep, AppGuide, AppInfo, AppRunCreate, AppUpdateCheck, AppUpdateResult, SetupView, AppRequirement, ChangedFile, InstallJob, RunCreate, RunInfo, SettingsView,
-  KnowledgeGraph, SummarySettings, SummaryTest, Workspace,
+  FolderCheck, FreeSettings, FreeTest, FreeView, KnowledgeGraph, SummarySettings, SummaryTest, Workspace,
 } from "./types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -50,7 +50,9 @@ export const api = {
 
   workspaces: () => request<Workspace[]>("/api/workspaces"),
   workspace: (id: string) => request<Workspace>(`/api/workspaces/${id}`),
-  createWorkspace: (body: { repo_path: string; name?: string | null; test_command?: string | null; color?: string | null }) =>
+  checkFolder: (path: string) =>
+    request<FolderCheck>("/api/workspaces/check-folder", { method: "POST", body: JSON.stringify({ path }) }),
+  createWorkspace: (body: { repo_path: string; name?: string | null; test_command?: string | null; color?: string | null; setup_git?: boolean }) =>
     request<Workspace>("/api/workspaces", { method: "POST", body: JSON.stringify(body) }),
   editWorkspace: (id: string, body: { name?: string; test_command?: string; color?: string }) =>
     request<Workspace>(`/api/workspaces/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
@@ -89,6 +91,17 @@ export const api = {
     request<SettingsView>(`/api/settings/keys/${provider}`, { method: "PUT", body: JSON.stringify({ key }) }),
   deleteKey: (provider: string) => request<SettingsView>(`/api/settings/keys/${provider}`, { method: "DELETE" }),
   providerModels: (provider: string) => request<{ models: string[] }>(`/api/settings/models/${provider}`),
+
+  // Free models: your own free-tier keys; AI-Hub's small jobs try these first.
+  free: () => request<FreeView>("/api/free"),
+  saveFree: (s: FreeSettings) => request<FreeView>("/api/free/settings", { method: "PUT", body: JSON.stringify(s) }),
+  saveFreeKey: (provider: string, key: string) =>
+    request<FreeView>(`/api/free/keys/${provider}`, { method: "PUT", body: JSON.stringify({ key }) }),
+  deleteFreeKey: (provider: string) => request<FreeView>(`/api/free/keys/${provider}`, { method: "DELETE" }),
+  refreshFreeModels: (provider: string) =>
+    request<FreeView>(`/api/free/models/${provider}/refresh`, { method: "POST" }),
+  testFree: (body: { provider?: string; model?: string }) =>
+    request<FreeTest>("/api/free/test", { method: "POST", body: JSON.stringify(body) }),
 
   // Brain tab. Creating or planning can take 10-40 s (the planner writes the plan).
   brainTasks: (workspaceId?: string | null) =>

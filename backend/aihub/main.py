@@ -25,6 +25,11 @@ Endpoints
   POST /api/settings/summary/test      try settings on a tiny example
   PUT/DELETE /api/settings/keys/{p}    save / remove your own Groq or OpenRouter key (OS keychain)
   GET  /api/settings/models/{p}        models your key can use
+  GET  /api/free                        free models: settings, providers (+ key saved?), model catalog, limits
+  PUT  /api/free/settings               save the free-model list, jobs, fallback, own server address
+  PUT/DELETE /api/free/keys/{p}         save / remove your own free-tier key (OS keychain)
+  POST /api/free/models/{p}/refresh     ask a provider which free models your key can use
+  POST /api/free/test                   try one free model, or the whole list in order
   GET  /api/apps                       connected apps (Apps tab)
   GET  /api/apps/default-folder        where links are cloned unless the user picks another folder
   POST /api/pick-folder                open the computer's "choose a folder" window {start, title}
@@ -44,7 +49,8 @@ Endpoints
   GET  /api/apps/{id}/setup            the setup form (keys, config files, connections) + current answers
   PUT  /api/apps/{id}/setup            save answers {values, confirm_unsafe}; writes config files / .mcp.json
   GET  /api/workspaces                 workspaces (one per repo) with chat counts, latest first
-  POST /api/workspaces                 {repo_path, name?, test_command?}: create (or return the existing one)
+  POST /api/workspaces                 {repo_path, name?, test_command?, setup_git?}: create (or return the existing one)
+  POST /api/workspaces/check-folder    {path}: Git repo? or let AI-Hub set up local save points
   GET/PATCH/DELETE /api/workspaces/{id}  rename, test command, color; delete only when empty
   GET  /api/runs?workspace_id=&brain_task_id=  Manual's runs in a workspace, or a Brain task's runs
   POST /api/runs/{id}/move-to-manual   show a Brain task's run in Manual too
@@ -100,10 +106,12 @@ from aihub.models import (
     AgentStatus, AppConnect, AppGuide, AppInfo, AppRequirement, AppRunCreate, AppTrust, AppUpdateCheck,
     AppUpdateResult, BrainAnswer, BrainCreate, BrainLearning, BrainPlanRequest, BrainSettings, BrainTask, BrainTaskEdit, MemoryNote, OpenPath, SetupSave,
     SetupView, ApprovalDecision, InstallJob, ApprovalRequest, BulkDelete, ChangedFile, FollowUp, KeyUpdate, RunCreate,
+    FolderCheck, FolderCheckRequest, FreeChoice, FreeSettings, FreeTest, FreeTestRequest, FreeView,
     KnowledgeGraph, RunInfo, SettingsView, SummarySettings, SummaryTest, UsageWindow, Workspace, WorkspaceCreate, WorkspaceEdit,
 )
 from aihub.runner import RunError, RunManager
 from aihub.secrets_store import UnavailableStore, default_store
+from aihub.free_models import PROVIDERS as FREE_PROVIDERS, FreeModelsError
 from aihub.summarizer import HTTP_PROVIDERS, Summarizer, SummaryError
 from aihub.usage import BudgetExceeded
 from aihub.workspaces import WorkspaceError
@@ -236,6 +244,12 @@ async def list_workspaces():
 async def create_workspace(body: WorkspaceCreate):
     """The repo folder must be a Git repo. An existing workspace for it is returned as-is."""
     return await _call(workspaces.create(app.state.db, body))
+
+
+@app.post("/api/workspaces/check-folder", response_model=FolderCheck)
+async def check_workspace_folder(body: FolderCheckRequest):
+    """Before creating: is the folder a Git repo, or should AI-Hub set up local save points?"""
+    return await workspaces.check_folder(body.path)
 
 
 @app.get("/api/workspaces/{ws_id}", response_model=Workspace)
@@ -373,6 +387,65 @@ async def provider_models(provider: str):
         return {"models": await app.state.summarizer.list_models(provider)}
     except SummaryError as exc:
         raise HTTPException(400, str(exc)) from None
+
+
+# ---------- settings: free models ----------
+
+def _free_view() -> FreeView:
+    return app.state.summarizer.free.view(not isinstance(app.state.secrets, UnavailableStore))
+
+
+def _free_provider(provider: str) -> None:
+    if provider not in FREE_PROVIDERS:
+        raise HTTPException(404, f"Unknown provider '{provider}'")
+
+
+@app.get("/api/free", response_model=FreeView)
+async def free_models():
+    return _free_view()
+
+
+@app.put("/api/free/settings", response_model=FreeView)
+async def save_free_settings(body: FreeSettings):
+    try:
+        app.state.summarizer.free.save_settings(body)
+    except FreeModelsError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return _free_view()
+
+
+@app.put("/api/free/keys/{provider}", response_model=FreeView)
+async def save_free_key(provider: str, body: KeyUpdate):
+    """Store the user's own free-tier key in the OS keychain. It is never sent back."""
+    _free_provider(provider)
+    try:
+        app.state.secrets.set(provider, body.key.strip())
+    except RuntimeError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return _free_view()
+
+
+@app.delete("/api/free/keys/{provider}", response_model=FreeView)
+async def delete_free_key(provider: str):
+    _free_provider(provider)
+    app.state.secrets.delete(provider)
+    return _free_view()
+
+
+@app.post("/api/free/models/{provider}/refresh", response_model=FreeView)
+async def refresh_free_models(provider: str):
+    _free_provider(provider)
+    try:
+        await app.state.summarizer.free.refresh(provider)
+    except FreeModelsError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return _free_view()
+
+
+@app.post("/api/free/test", response_model=FreeTest)
+async def test_free_models(body: FreeTestRequest):
+    choice = FreeChoice(provider=body.provider, model=body.model) if body.provider and body.model else None
+    return await app.state.summarizer.free.test(choice)
 
 
 # ---------- Brain ----------

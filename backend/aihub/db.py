@@ -149,6 +149,7 @@ ADDED_COLUMNS = {
     "origin": "TEXT NOT NULL DEFAULT 'manual'",
     "brain_task_id": "TEXT",
     "controls_json": "TEXT",
+    "applied": "INTEGER NOT NULL DEFAULT 0",   # kept work was put into the user's folder (managed repos)
 }
 
 # Same idea for Brain tasks.
@@ -164,7 +165,7 @@ ADDED_APP_COLUMNS = {
 # Only these fields may be changed by update_run (protects against SQL injection).
 _UPDATABLE = {
     "state", "branch", "worktree_path", "base_commit", "session_id",
-    "result", "metrics", "outcome", "model", "effort", "agent_id", "workspace_id", "origin",
+    "result", "metrics", "outcome", "applied", "model", "effort", "agent_id", "workspace_id", "origin",
 }
 
 
@@ -540,6 +541,7 @@ def _row_to_run(row: sqlite3.Row) -> RunInfo:
         kind=row["kind"] or "task", app_id=row["app_id"], label=row["label"],
         workspace_id=row["workspace_id"], origin=row["origin"] or "manual", brain_task_id=row["brain_task_id"],
         controls=TaskControls.model_validate_json(row["controls_json"]) if row["controls_json"] else TaskControls(),
+        applied=bool(row["applied"]),
     )
 
 

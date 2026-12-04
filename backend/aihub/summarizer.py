@@ -11,6 +11,9 @@ Where the LLM comes from (the user picks in Settings):
   Both speak the OpenAI "chat completions" format, so one function serves both.
 
 Nobody's key is shared: each user's AI-Hub only uses that user's key.
+
+ask() is what AI-Hub's small jobs call: free models first (free_models.py),
+then the model they would have used anyway (the fallback) if those all fail.
 """
 
 import asyncio
@@ -25,6 +28,7 @@ from pathlib import Path
 from aihub.agents.base import RunOptions
 from aihub.agents.registry import AgentRegistry
 from aihub.db import Database
+from aihub.free_models import FreeModels, FreeModelsError
 from aihub.models import RunResult, SummarySettings, SummaryTest
 from aihub.secrets_store import SecretStore
 from aihub.usage import summary_result
@@ -49,6 +53,12 @@ class SummaryError(RuntimeError):
     pass
 
 
+def free_usable(summarizer, job: str) -> bool:
+    """Will `job` try free models first? (False for test doubles without free models.)"""
+    free = getattr(summarizer, "free", None)
+    return bool(free is not None and free.usable(job))
+
+
 def base_url(provider: str) -> str:
     return os.environ.get(f"AIHUB_{provider.upper()}_BASE_URL", HTTP_PROVIDERS[provider][1]).rstrip("/")
 
@@ -58,6 +68,7 @@ class Summarizer:
         self.db = db
         self.registry = registry
         self.secrets = secrets
+        self.free = FreeModels(db, secrets)
 
     # ---------- settings ----------
 
@@ -92,6 +103,24 @@ class Summarizer:
         if s.provider == "agent":
             return await self._via_agent(s, instructions, text)
         return await self._via_http(s, instructions, text, max_tokens)
+
+    async def ask(self, job: str, instructions: str, text: str, fallback: SummarySettings | None,
+                  max_tokens: int = 800, validate=None) -> tuple[str, str]:
+        """A small job: free models first, then `fallback`. Returns (answer, who answered).
+
+        `validate(answer)` should raise or return None/False when the answer is
+        unusable, so the next free model gets a turn."""
+        problems = []
+        if self.free.usable(job):
+            try:
+                return await self.free.ask(job, instructions, text, max_tokens, validate)
+            except FreeModelsError as exc:
+                problems.append(str(exc))
+            if not self.free.settings().fallback:
+                raise SummaryError(problems[0])
+        if fallback is None or fallback.provider == "off":
+            raise SummaryError(problems[0] if problems else "No summary model is set.")
+        return await self.complete(instructions, text, fallback, max_tokens), self.describe(fallback)
 
     async def test(self, settings: SummarySettings) -> SummaryTest:
         """Summarize a tiny example, to check the settings work before saving them."""

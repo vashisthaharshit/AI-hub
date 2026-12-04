@@ -50,6 +50,7 @@ from aihub.models import (
     AgentEvent, ApprovalDecision, ApprovalRequest, ChangedFile, RunCreate, RunInfo, RunMetrics, RunResult,
     UsageWindow,
 )
+from aihub.summarizer import INSTRUCTIONS as SUMMARY_INSTRUCTIONS, free_usable
 from aihub.usage import BUDGET_PREFIX, BudgetExceeded, Meter
 
 if TYPE_CHECKING:  # only for type hints: avoids an import cycle
@@ -100,6 +101,8 @@ class RunManager:
         if req.supervised and not adapter.supports_supervised:
             raise RunError(f"{adapter.name} doesn't support supervised mode yet.")
         repo = await worktree.repo_root(Path(req.repo_path))  # GitError if not a repo
+        if await worktree.is_managed(repo):   # save the user's own edits: the run starts from them
+            await worktree.save_point(repo, "AI-Hub: your changes (saved before a run)")
         base = await worktree.head_commit(repo)
         # every Manual/Brain chat belongs to a workspace (made for this repo if needed)
         workspace_id = req.workspace_id or workspaces.ensure_for_repo(self.db, str(repo)).id
@@ -232,13 +235,15 @@ class RunManager:
 
         kind, note, body = "template", None, history
         settings = self.summarizer.settings() if self.summarizer else None
-        if settings and settings.provider != "off":
+        if settings and settings.provider == "off":
+            settings = None
+        if settings or free_usable(self.summarizer, "handoff"):
             try:
                 meter = self._meter(run)
                 meter.admit(2)
-                body = await meter.summarize("handoff", lambda: self.summarizer.summarize(
-                    f"{history}\n\nCurrent changes: {changes}", settings))
-                kind, note = "llm", f"Summarized by {self.summarizer.describe(settings)}"
+                body, used = await meter.summarize("handoff", lambda: self.summarizer.ask(
+                    "handoff", SUMMARY_INSTRUCTIONS, f"{history}\n\nCurrent changes: {changes}", settings))
+                kind, note = "llm", f"Summarized by {used}"
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - a failed summary must not block the switch
@@ -493,15 +498,25 @@ class RunManager:
 
     async def keep(self, run_id: str) -> RunInfo:
         """Commit the work to the run's branch and remove the worktree folder.
-        The branch stays, so the user can merge it: git merge aihub/run-<id>"""
+        The branch stays, so the user can merge it: git merge aihub/run-<id>.
+        In a repo AI-Hub manages, the work also goes straight into the user's folder."""
         run = self._require_idle(run_id)
         self._no_git_for_apps(run)
         if run.controls.acceptance_command and not (run.metrics and run.metrics.acceptance and run.metrics.acceptance.passed):
             raise RunError("The acceptance check must pass before keeping this run.")
         first_line = (run.prompt.strip().splitlines() or ["changes"])[0][:72]
         await worktree.commit_all(Path(run.worktree_path), f"AI-Hub: {first_line}\n\nRun {run.id} by {run.agent_id}")
-        await worktree.remove_worktree(Path(run.repo_path), Path(run.worktree_path))
-        self.db.update_run(run_id, outcome="kept", worktree_path=None)
+        repo = Path(run.repo_path)
+        applied = False
+        if await worktree.is_managed(repo):
+            # AI-Hub set up git for this folder: put the work straight into it (no merging by hand)
+            try:
+                await worktree.apply_branch(repo, run.branch)
+            except worktree.GitError as exc:
+                raise RunError(str(exc)) from None
+            applied = True
+        await worktree.remove_worktree(repo, Path(run.worktree_path))
+        self.db.update_run(run_id, outcome="kept", worktree_path=None, applied=int(applied))
         return self.db.get_run(run_id)
 
     async def discard(self, run_id: str) -> RunInfo:

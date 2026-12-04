@@ -64,6 +64,9 @@ class FakeSummarizer:
         self.calls.append((instructions, text, settings))
         return self.answer
 
+    async def ask(self, job, instructions, text, fallback, max_tokens=800, validate=None):
+        return await self.complete(instructions, text, fallback, max_tokens), self.describe(fallback)
+
 
 class FakeRegistry:
     def __init__(self, agents):

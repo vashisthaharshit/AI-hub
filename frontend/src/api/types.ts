@@ -138,6 +138,7 @@ export interface RunInfo {
   result: RunResult | null;
   metrics: RunMetrics | null;
   outcome: RunOutcome | null;
+  applied?: boolean; // kept AND put into the user's folder (folders where AI-Hub keeps the save points)
   kind: "task" | "app" | "step"; // app = an app's command in its folder; step = one step of a Brain task
   app_id: string | null;
   label: string | null; // what the user clicked, e.g. "Check and apply to a job"
@@ -196,6 +197,69 @@ export interface SettingsView {
   summary: SummarySettings;
   keys: Record<string, boolean>; // provider -> key saved? (the key itself is never sent)
   keyring_available: boolean;
+}
+
+// ---------- Free models (your own free-tier keys) ----------
+
+export type FreeJob = "handoff" | "triage" | "planning" | "guide";
+
+export interface FreeChoice {
+  provider: string;
+  model: string;
+}
+
+export interface FreeSettings {
+  enabled: boolean;
+  ladder: FreeChoice[]; // tried in this order
+  jobs: Record<string, boolean>;
+  fallback: boolean; // every free model failed -> summary model / own agent
+  custom_base_url: string | null;
+}
+
+export interface FreeModel {
+  provider: string;
+  id: string;
+  name: string;
+  family: string;
+  context: number | null;
+  tools: boolean | null;
+}
+
+export interface FreeProviderInfo {
+  id: string;
+  label: string;
+  signup_url: string;
+  note: string;
+  needs_key: boolean;
+  key_saved: boolean;
+  models: FreeModel[];
+  fetched_at: string | null;
+  error: string | null;
+}
+
+export interface FreeLimit {
+  remaining_requests: number | null;
+  remaining_tokens: number | null;
+  tokens_reset_at: number | null;
+  cooldown_until: number | null;
+  last_error: string | null;
+  last_ok_at: number | null;
+}
+
+export interface FreeView {
+  settings: FreeSettings;
+  providers: FreeProviderInfo[];
+  limits: Record<string, FreeLimit>; // "provider/model"
+  keyring_available: boolean;
+}
+
+export interface FreeTest {
+  ok: boolean;
+  answer: string | null;
+  used: string | null;
+  duration_ms: number | null;
+  error: string | null;
+  tried: string[];
 }
 
 export interface SummaryTest {
@@ -538,6 +602,14 @@ export interface BrainSettings {
 // ---------- Workspaces (one per product = one repo; backend workspaces.py) ----------
 
 export type WorkspaceColor = "sky" | "violet" | "emerald" | "amber" | "rose" | "cyan" | "fuchsia" | "lime";
+
+// Can a folder become a workspace as it is? (POST /api/workspaces/check-folder)
+export interface FolderCheck {
+  state: "ready" | "no_git" | "no_commits" | "broken" | "missing" | "git_missing";
+  root: string | null; // the repo's top folder; may be a parent of the chosen folder
+  managed: boolean; // AI-Hub keeps the save points
+  error: string | null;
+}
 
 export interface Workspace {
   id: string;

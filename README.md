@@ -50,6 +50,7 @@ enough and strong where it matters.
 - One **workspace per product** (one repo folder); pick it on the home screen and everything inside works there
 - All of a product's chats in one place, **Manual and Brain kept apart**
 - Each workspace has its own color and **test command**
+- **No Git needed:** for a plain folder AI-Hub keeps local save points itself and puts kept work straight into it
 
 </td>
 <td width="50%" valign="top">
@@ -59,6 +60,8 @@ enough and strong where it matters.
 - Bigger jobs become a **plan of 2–5 steps**; steps that touch different files can run **at the same time**
 - **Asks 1–2 questions** when a request is vague
 - Picks an **agent, model and effort for every step** (Cheapest / Balanced / Best), with the reason shown
+- **Free models first:** triage, planning, handoffs and app guides can run on free models (Groq, OpenRouter, Cerebras,
+  Google AI Studio, NVIDIA, Mistral or your own Ollama), with your own free keys
 
 </td>
 </tr>
@@ -149,15 +152,17 @@ Your browser opens at **http://127.0.0.1:8000**. 🎉
 
 ### 4. Your first task
 
-1. **Create a workspace:** click **New workspace** and choose your product's Git folder (it needs at least one commit).
+1. **Create a workspace:** click **New workspace** and choose your product's folder. It doesn't need to use Git:
+   AI-Hub can set up **local save points** for you (a hidden `.git` folder; nothing is uploaded), and then **Keep**
+   puts an agent's changes straight into your folder.
 2. **Ask for something:**
    - **Manual:** pick an agent, describe the change, click **Start chat**.
    - **Brain:** describe the job. Small jobs run with one agent; bigger ones get a plan you can review and edit.
 3. **Review and keep:** agents work on a copy. Check the changes and test results, then click **Keep** or **Discard**.
 
 > [!TIP]
-> Want to try it safely? Make a throwaway repo (`git init`, add a file, `git commit -m start`) and use it as your
-> first workspace. Your agents' status is in the top bar: click it to test the connection or re-check usage.
+> Want to try it safely? Make a throwaway folder with a file in it and use it as your first workspace
+> (tick **Set it up for me**). Your agents' status is in the top bar: click it to test the connection or re-check usage.
 
 Options: `aihub --port 8100` · `aihub --no-browser`
 
@@ -292,8 +297,28 @@ If the summary model fails, the template is used, so a switch never gets stuck.
 <br>
 
 No. Small jobs skip planning entirely. A plan is one call to the cheapest model you have (about 2–5k tokens),
-and the triage check, when needed, is about 200. If you set a Groq or OpenRouter key as the summary model in
-Settings, planning doesn't use your Claude or Codex limits at all.
+and the triage check, when needed, is about 200. Turn on **free models** in Settings and planning doesn't use your
+Claude or Codex limits at all.
+
+</details>
+
+<details>
+<summary><b>🆓 How do free models work?</b></summary>
+
+<br>
+
+AI-Hub's small jobs (handoff summaries, the Brain's triage check and planner, app guides) don't need Claude or Codex.
+In **Settings → Free models** you connect free providers with **your own free-tier keys** (Groq, OpenRouter,
+Cerebras, Google AI Studio, NVIDIA NIM, Mistral) or **your own server** (Ollama, LM Studio, any OpenAI-compatible URL),
+pick models in the model picker and put them in order. For every small job AI-Hub then:
+
+1. tries your free models **top to bottom**,
+2. **skips** one that is resting after a rate limit, can't fit the text, or answers in the wrong shape
+   (it reads each provider's rate-limit headers, so it knows when a model is free again),
+3. and if they all fail, uses the **summary model / your own agent**, so a job never gets stuck.
+
+Each job can be switched off, and so can the fallback. Free tiers have daily limits and some providers may use
+free-tier prompts for training (Settings says which), so keep sensitive code on your own server or a paid model.
 
 </details>
 
@@ -302,7 +327,7 @@ Settings, planning doesn't use your Claude or Codex limits at all.
 
 <br>
 
-Keys (an optional Groq / OpenRouter key, or an app's keys) are stored in your **operating system's keychain**
+Keys (your free-model keys like Groq or OpenRouter, or an app's keys) are stored in your **operating system's keychain**
 (Windows Credential Manager, macOS Keychain, Linux Secret Service) via [`keyring`](https://pypi.org/project/keyring/),
 never in AI-Hub's database, files or this repo, and the UI never shows them again. Each user uses **their own** key.
 
@@ -352,6 +377,8 @@ Adding an agent = one adapter file in [`backend/aihub/agents/`](backend/aihub/ag
 - [x] **Antigravity CLI.** A third agent, in Manual and in the Brain (router sizes, project memory)
 - [x] **Evidence and the code graph.** Steps checked by commands, not only the agent's word; a code graph for
   agents and the planner
+- [x] **Free models.** Small jobs try free models first (your own keys or server), with limits and a fallback
+- [ ] **A free coding agent.** OpenCode with free models for small steps, stepping up to a paid agent when checks fail
 - [ ] **More agents.** OpenCode and other CLI agents
 - [ ] **One-click installer.** No cloning or terminal needed
 

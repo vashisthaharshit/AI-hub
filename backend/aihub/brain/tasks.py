@@ -23,7 +23,7 @@ from aihub.db import Database, now_iso
 from aihub.models import (
     BrainCreate, BrainPlan, BrainPlanRequest, BrainSettings, BrainTask, BrainTaskEdit, PlanStep, TriageResult,
 )
-from aihub.summarizer import Summarizer, SummaryError
+from aihub.summarizer import Summarizer, SummaryError, free_usable
 from aihub.usage import BudgetExceeded, Meter
 
 PLAN_TOKENS = 2000
@@ -74,22 +74,24 @@ class Brain:
         elif task.plan:
             task.plan.routing_notes = router.route(task.plan, agents, task.mode, stats, costs)
 
-    async def _writer(self):
+    async def _writer(self, job: str):
         settings = await pick_writer(self.summarizer, self.registry, self.db.hidden_models())
-        if settings is None:
+        if settings is None and not free_usable(self.summarizer, job):
             raise BrainError("No AI is available to plan. Sign in to Claude Code, Codex or Antigravity, "
-                             "or set a summary model in Settings.")
+                             "or set a summary model or free models in Settings.")
         return settings
 
     async def _ask(self, instructions: str, text: str, max_tokens: int, meter: Meter, stage: str) -> tuple[str, str]:
+        """One small call (triage or planning): free models first, then the cheapest own model."""
         meter.admit(2)  # leave an invocation available for the worker
-        settings = await self._writer()
+        job = "triage" if stage == "triage" else "planning"
+        settings = await self._writer(job)
+        validate = triage.parse_ai_answer if job == "triage" else planner.parse
         try:
-            answer = await meter.summarize(stage, lambda: self.summarizer.complete(
-                instructions, text, settings, max_tokens))
+            return await meter.summarize(stage, lambda: self.summarizer.ask(
+                job, instructions, text, settings, max_tokens, validate))
         except SummaryError as exc:
             raise BrainError(f"The planner couldn't answer: {exc}") from None
-        return answer, self.summarizer.describe(settings)
 
     def get(self, task_id: str) -> BrainTask:
         task = self.db.get_brain_task(task_id)

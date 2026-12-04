@@ -140,6 +140,9 @@ class FakeSummarizer:
         self.calls.append(text)
         return self.answers.pop(0)
 
+    async def ask(self, job, instructions, text, fallback, max_tokens=800, validate=None):
+        return await self.complete(instructions, text, fallback, max_tokens), self.describe(fallback)
+
 
 PLAN = json.dumps({"steps": [
     {"id": "s1", "title": "API", "type": "build", "difficulty": "medium", "files": ["backend/auth.py"],

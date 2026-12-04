@@ -12,7 +12,17 @@ import { api, errorText } from "../api/client";
 import type { AgentStatus, BrainLearning, BrainMode, SettingsView, SummaryProvider, SummarySettings, SummaryTest } from "../api/types";
 import { isUsable } from "../hooks/useAgents";
 import { MODES } from "./brain/BrainNewTask";
+import { FreeModelsSettings } from "./FreeModelsSettings";
 import { ModelPicker } from "./ModelSelect";
+
+// Where to create a free key (opens in a new tab).
+const KEY_PAGES: Record<string, string> = {
+  groq: "https://console.groq.com/keys",
+  openrouter: "https://openrouter.ai/settings/keys",
+};
+
+// OpenRouter lists hundreds of paid models: show the free ones first.
+const isFree = (id: string) => id.endsWith(":free");
 
 const PROVIDERS: { id: SummaryProvider; title: string; text: string }[] = [
   { id: "off", title: "Off (template only)", text: "No LLM. The new agent gets a structured list of what happened. Free and instant." },
@@ -37,6 +47,20 @@ export function SettingsPage({ agents }: { agents: AgentStatus[] }) {
       setForm(v.summary);
     }).catch((e) => setError(errorText(e)));
   }, []);
+
+  // A key is saved for this provider: load the models it can use straight away.
+  const httpProvider = form.provider === "groq" || form.provider === "openrouter" ? form.provider : null;
+  const httpKeySaved = Boolean(httpProvider && view?.keys[httpProvider]);
+  useEffect(() => {
+    if (!httpProvider || !httpKeySaved) return;
+    let stale = false;
+    setBusy("models");
+    api.providerModels(httpProvider)
+      .then((r) => !stale && setModels(r.models))
+      .catch((e) => !stale && setError(errorText(e)))
+      .finally(() => !stale && setBusy(null));
+    return () => { stale = true; };
+  }, [httpProvider, httpKeySaved]);
 
   const usable = agents.filter(isUsable);
   const isHttp = form.provider === "groq" || form.provider === "openrouter";
@@ -75,6 +99,8 @@ export function SettingsPage({ agents }: { agents: AgentStatus[] }) {
   }
 
   const keySaved = isHttp && view.keys[form.provider];
+  const sortedModels = [...models].sort((a, b) => Number(isFree(b)) - Number(isFree(a)) || a.localeCompare(b));
+  const freeCount = models.filter(isFree).length;
 
   return (
     <div className="mx-auto flex max-w-2xl flex-col gap-5 px-6 py-10">
@@ -151,12 +177,28 @@ export function SettingsPage({ agents }: { agents: AgentStatus[] }) {
             </p>
           )}
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-sm font-medium">Your API key</span>
-              <span className={`text-xs ${keySaved ? "text-emerald-400" : "text-zinc-500"}`}>
-                {keySaved ? "Saved in this computer's keychain" : "Not set"}
+              <span className="flex items-center gap-3">
+                <span className={`text-xs ${keySaved ? "text-emerald-400" : "text-zinc-500"}`}>
+                  {keySaved ? "Saved in this computer's keychain" : "Not set"}
+                </span>
+                <a
+                  href={KEY_PAGES[form.provider]}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded-md border border-sky-600 px-2.5 py-1 text-xs font-medium text-sky-300 hover:bg-sky-500/10"
+                >
+                  {keySaved ? "Manage keys ↗" : "Get a free key ↗"}
+                </a>
               </span>
             </div>
+            {!keySaved && (
+              <p className="text-xs text-zinc-500">
+                Opens {form.provider === "groq" ? "Groq" : "OpenRouter"} in a new tab: sign in, create a key, copy it and
+                paste it here.
+              </p>
+            )}
             <div className="flex gap-2">
               <input
                 type="password"
@@ -171,6 +213,8 @@ export function SettingsPage({ agents }: { agents: AgentStatus[] }) {
                 onClick={() => run("key", async () => {
                   setView(await api.saveKey(form.provider, keyInput.trim()));
                   setKeyInput("");
+                  setModels([]);   // reloaded for the new key by the effect above
+                  update({ model: null });
                 })}
                 disabled={keyInput.trim().length < 8 || busy !== null}
                 className="rounded-md bg-zinc-700 px-3 text-sm hover:bg-zinc-600 disabled:opacity-40"
@@ -179,7 +223,10 @@ export function SettingsPage({ agents }: { agents: AgentStatus[] }) {
               </button>
               {keySaved && (
                 <button
-                  onClick={() => run("key", async () => setView(await api.deleteKey(form.provider)))}
+                  onClick={() => run("key", async () => {
+                    setView(await api.deleteKey(form.provider));
+                    setModels([]);
+                  })}
                   disabled={busy !== null}
                   className="rounded-md border border-zinc-700 px-3 text-sm hover:border-red-500 hover:text-red-300"
                 >
@@ -196,29 +243,54 @@ export function SettingsPage({ agents }: { agents: AgentStatus[] }) {
           <div className="flex flex-col gap-1.5">
             <span className="flex items-center justify-between text-sm font-medium">
               <label htmlFor="provider-model">Model</label>
-              <button
-                type="button"
-                onClick={() => run("models", async () => setModels((await api.providerModels(form.provider)).models))}
-                disabled={!keySaved || busy !== null}
-                className="text-xs font-normal text-sky-400 hover:text-sky-300 disabled:opacity-40"
-              >
-                {busy === "models" ? "Loading..." : models.length ? `${models.length} models loaded` : "Load models"}
-              </button>
+              {keySaved && (
+                <button
+                  type="button"
+                  onClick={() => run("models", async () => setModels((await api.providerModels(form.provider)).models))}
+                  disabled={busy !== null}
+                  className="text-xs font-normal text-sky-400 hover:text-sky-300 disabled:opacity-40"
+                >
+                  {busy === "models" ? "Loading models..." : "Reload models"}
+                </button>
+              )}
             </span>
-            <input
-              id="provider-model"
-              aria-label="Provider model"
-              list="provider-models"
-              value={form.model ?? ""}
-              onChange={(e) => update({ model: e.target.value || null })}
-              placeholder={form.provider === "groq" ? "e.g. llama-3.3-70b-versatile" : "e.g. meta-llama/llama-3.3-70b-instruct"}
-              className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-sm"
-            />
-            <datalist id="provider-models">
-              {models.map((m) => (
-                <option key={m} value={m} />
-              ))}
-            </datalist>
+            {!keySaved ? (
+              <p className="rounded-md border border-dashed border-zinc-700 px-3 py-2 text-xs text-zinc-500">
+                Save your key first. Then you can pick from the models that key can use.
+              </p>
+            ) : models.length > 0 ? (
+              <>
+                <select
+                  id="provider-model"
+                  aria-label="Provider model"
+                  value={form.model ?? ""}
+                  onChange={(e) => update({ model: e.target.value || null })}
+                  className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-sm"
+                >
+                  <option value="">Choose a model...</option>
+                  {form.model && !models.includes(form.model) && (
+                    <option value={form.model}>{form.model} (not offered to this key any more)</option>
+                  )}
+                  {form.provider === "openrouter" && freeCount > 0 ? (
+                    <>
+                      <optgroup label={`Free (${freeCount})`}>
+                        {sortedModels.filter(isFree).map((m) => <option key={m} value={m}>{m}</option>)}
+                      </optgroup>
+                      <optgroup label="Paid (uses your OpenRouter credit)">
+                        {sortedModels.filter((m) => !isFree(m)).map((m) => <option key={m} value={m}>{m}</option>)}
+                      </optgroup>
+                    </>
+                  ) : (
+                    sortedModels.map((m) => <option key={m} value={m}>{m}</option>)
+                  )}
+                </select>
+                <p className="text-xs text-zinc-500">
+                  {models.length} models your key can use{form.provider === "openrouter" ? `, ${freeCount} of them free` : ""}.
+                </p>
+              </>
+            ) : (
+              <p className="text-xs text-zinc-500">{busy === "models" ? "Loading the models your key can use..." : "No models loaded yet."}</p>
+            )}
           </div>
         </div>
       )}
@@ -260,6 +332,7 @@ export function SettingsPage({ agents }: { agents: AgentStatus[] }) {
         )}
       </div>
 
+      <FreeModelsSettings />
       <BrainDefaults />
       <BrainLearningPanel />
     </div>

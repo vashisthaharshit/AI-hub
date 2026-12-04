@@ -2,13 +2,17 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api, errorText } from "../../api/client";
-import type { Workspace, WorkspaceColor } from "../../api/types";
+import type { FolderCheck, Workspace, WorkspaceColor } from "../../api/types";
 import { WORKSPACE_COLORS, tint } from "../../lib/theme";
 
 interface Props {
   onClose: () => void;
   onCreated: (ws: Workspace) => void;
 }
+
+// Git answers "D:/x", the user types "D:\\x\\": compare them as the same kind of path.
+const samePath = (a: string, b: string) =>
+  a.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() === b.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 
 const folderName = (path: string) => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "";
 
@@ -19,6 +23,8 @@ export function CreateWorkspaceDialog({ onClose, onCreated }: Props) {
   const [testCommand, setTestCommand] = useState("");
   const [color, setColor] = useState<WorkspaceColor | null>(null);
   const [busy, setBusy] = useState(false);
+  const [check, setCheck] = useState<FolderCheck | null>(null);
+  const [setupGit, setSetupGit] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const first = useRef<HTMLInputElement>(null);
 
@@ -28,6 +34,21 @@ export function CreateWorkspaceDialog({ onClose, onCreated }: Props) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  // Check the folder as it's typed or picked: is it a Git repo, or should AI-Hub set one up?
+  useEffect(() => {
+    const path = repoPath.trim();
+    setCheck(null);
+    if (!path) return;
+    let stale = false;
+    const timer = setTimeout(() => {
+      api.checkFolder(path).then((c) => !stale && setCheck(c)).catch(() => {});
+    }, 350);
+    return () => { stale = true; clearTimeout(timer); };
+  }, [repoPath]);
+
+  const needsSetup = check?.state === "no_git" || check?.state === "no_commits";
+  const blocked = check?.state === "git_missing" || check?.state === "missing" || check?.state === "broken";
 
   function setFolder(path: string) {
     setRepoPath(path);
@@ -51,6 +72,7 @@ export function CreateWorkspaceDialog({ onClose, onCreated }: Props) {
     try {
       onCreated(await api.createWorkspace({
         repo_path: repoPath.trim(), name: name.trim() || null, test_command: testCommand.trim() || null, color,
+        setup_git: needsSetup && setupGit,
       }));
     } catch (err) {
       setError(errorText(err));
@@ -79,7 +101,38 @@ export function CreateWorkspaceDialog({ onClose, onCreated }: Props) {
                 placeholder="D:\projects\my-shop" className={`${input} font-mono`} />
               <button type="button" onClick={browse} className="workspace-button shrink-0">Browse…</button>
             </div>
-            <span className="block text-xs text-zinc-500">Must be a Git repo with at least one commit.</span>
+            {!check && (
+              <span className="block text-xs text-zinc-500">Any project folder. It doesn't need to use Git.</span>
+            )}
+            {check?.state === "ready" && (
+              <span className="block text-xs text-emerald-400">
+                {check.managed ? "Ready. AI-Hub keeps local save points here." : "Ready: a Git project."}
+                {check.root && samePath(check.root, repoPath) === false && (
+                  <span className="block text-zinc-400">This folder is inside the Git project <span className="font-mono">{check.root}</span>; the workspace uses that folder.</span>
+                )}
+              </span>
+            )}
+            {check?.state === "missing" && <span className="block text-xs text-red-300">That folder doesn't exist.</span>}
+            {check?.state === "broken" && <span className="block text-xs text-red-300">Git can't read this folder's repository: {check.error}</span>}
+            {check?.state === "git_missing" && (
+              <span className="block text-xs text-amber-300">
+                AI-Hub needs Git, and it isn't installed. Install it with <code className="font-mono">winget install --id Git.Git -e</code>{" "}
+                or from <a href="https://git-scm.com/downloads" target="_blank" rel="noreferrer" className="underline">git-scm.com</a>, then restart AI-Hub.
+              </span>
+            )}
+            {needsSetup && (
+              <label className="mt-1 flex cursor-pointer items-start gap-2.5 rounded-lg border border-sky-600/50 bg-sky-500/5 px-3 py-2.5">
+                <input type="checkbox" checked={setupGit} onChange={(e) => setSetupGit(e.target.checked)} className="mt-0.5 accent-sky-500" />
+                <span className="text-xs text-zinc-300">
+                  <span className="block text-sm font-medium text-zinc-100">
+                    {check?.state === "no_git" ? "Set it up for me (recommended)" : "Make the first save point for me"}
+                  </span>
+                  {check?.state === "no_git"
+                    ? "This folder doesn't use Git yet. AI-Hub keeps local save points in a hidden .git folder, so every run works on a safe copy and Keep puts the changes straight into your folder. Your files aren't changed, and nothing is uploaded anywhere."
+                    : "This Git repo has no commits yet. AI-Hub saves the current files as the starting point."}
+                </span>
+              </label>
+            )}
           </label>
 
           <label className="block space-y-1.5">
@@ -113,8 +166,8 @@ export function CreateWorkspaceDialog({ onClose, onCreated }: Props) {
 
         <div className="flex items-center justify-end gap-2 border-t border-zinc-800 px-6 py-4">
           <button type="button" onClick={onClose} className="ghost-button border-transparent">Cancel</button>
-          <button type="submit" disabled={!repoPath.trim() || busy} className="run-button">
-            {busy ? "Creating..." : "Create workspace"}
+          <button type="submit" disabled={!repoPath.trim() || busy || blocked || (needsSetup && !setupGit)} className="run-button">
+            {busy ? (needsSetup && setupGit ? "Setting up..." : "Creating...") : needsSetup && setupGit ? "Set up and create" : "Create workspace"}
           </button>
         </div>
       </form>
