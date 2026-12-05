@@ -10,8 +10,8 @@ import type { AgentStatus, BrainTask, Difficulty, PlanStep, RunInfo, StepAssignm
 import { AcceptanceStatus, BudgetFields, TaskUsage } from "../TaskControls";
 import { isUsable } from "../../hooks/useAgents";
 import { runTitle, timeAgo } from "../../lib/events";
-import { roundLabel } from "../../lib/rounds";
 import { agentColor, tint } from "../../lib/theme";
+import { previewWaves } from "../../lib/planPreview";
 import { StatusBadge } from "../StatusBadge";
 import { ModelPicker } from "../ModelSelect";
 import { MODES } from "./BrainNewTask";
@@ -98,12 +98,14 @@ export function BrainTaskView({ taskId, workspace, agents, onChanged, onDeleted,
   const plan = task.plan;
   // A plan that has started (and wasn't discarded) is shown live instead of editable.
   const executing = Boolean(task.execution && task.execution.state !== "discarded");
-  const titleOf = (id: string) => steps.find((s) => s.id === id)?.title || id;
 
   function change(id: string, patch: Partial<PlanStep>) {
     setSteps((all) => all.map((s) => (s.id === id ? { ...s, ...patch } : s)));
     setDirty(true);
   }
+
+  // The route map follows the plan as you edit it (the backend re-checks it on save).
+  const liveWaves = dirty ? previewWaves(steps, task?.mode !== "best") : null;
 
   function addStep() {
     let n = steps.length + 1;
@@ -168,7 +170,13 @@ export function BrainTaskView({ taskId, workspace, agents, onChanged, onDeleted,
             </button>
           )}
         </div>
-        <h2 className="bt-title">{task.request}</h2>
+        <h2 className="bt-title" title={task.request}>{headline(task.request)}</h2>
+        {headline(task.request) !== task.request.trim() && (
+          <details className="bt-request">
+            <summary>Full request</summary>
+            <p>{task.request.trim()}</p>
+          </details>
+        )}
         {task.triage.reasons.length > 0 && <p className="bt-reasons">{task.triage.reasons.join(". ")}</p>}
         <AcceptanceStatus controls={task.controls} result={task.execution?.acceptance} />
         <TaskUsage usage={task.usage} />
@@ -301,54 +309,17 @@ export function BrainTaskView({ taskId, workspace, agents, onChanged, onDeleted,
 
           {/* the route map: columns run left to right, cards in one column run at the same time */}
           {plan.waves.length > 0 && (
-            <div className="route-map rise" aria-label="The order the steps run in" data-stale={dirty}>
-              {plan.waves.map((wave, i) => (
-                <div key={i} className="route-col-wrap">
-                  {i > 0 && <span className="route-link" aria-hidden="true" />}
-                  <div className="route-col">
-                    <span className="route-col-label">
-                      {roundLabel(i, plan.waves.length, wave.length)}
-                    </span>
-                    {wave.map((id) => {
-                      const st = steps.find((x) => x.id === id);
-                      if (!st) return null;
-                      const a = st.assignment;
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          className="route-node"
-                          style={tint(agentColor(a?.agent_id))}
-                          onClick={() => openStep(id)}
-                          title="Edit this step"
-                        >
-                          <span className="route-node-top">
-                            <span className="flex items-center gap-2">
-                              <span className="route-num">{steps.findIndex((x) => x.id === id) + 1}</span>
-                              <span className="type-tag" data-type={st.type}>{st.type}</span>
-                            </span>
-                            <span className="diff-dots" data-level={st.difficulty} aria-label={`${st.difficulty} step`}>
-                              <i /><i /><i />
-                            </span>
-                          </span>
-                          <span className="route-node-title">{titleOf(id)}</span>
-                          {a ? (
-                            <span className="route-node-agent">
-                              <span className="agent-chip" style={{ ["--dot" as string]: agentColor(a.agent_id) }}>{a.agent_name}</span>
-                              <span className="truncate text-zinc-400">{a.model_label}{a.effort ? ` · ${a.effort}` : ""}</span>
-                            </span>
-                          ) : (
-                            <span className="route-node-agent text-zinc-500">No agent yet</span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
-            </div>
+            <RouteMap
+              waves={liveWaves ?? plan.waves}
+              steps={steps}
+              stale={dirty && !liveWaves}
+              preview={dirty && Boolean(liveWaves)}
+              onOpen={openStep}
+            />
           )}
-          {dirty && <p className="-mt-2 text-xs text-zinc-500">The map updates when you save.</p>}
+          {dirty && !liveWaves && (
+            <p className="-mt-2 text-xs text-amber-300">Some steps wait for each other in a circle. Fix "Waits for" in the steps.</p>
+          )}
 
           <p className="route-col-label">Step details · click a step to open and edit it</p>
           <div className="step-list">
@@ -720,6 +691,119 @@ function AssignmentRow({ assignment: a, agents, onChange }: {
           />
         </div>
       )}
+    </div>
+  );
+}
+
+
+// The page heading: the request's first line, cut short. The full text is one click away.
+function headline(request: string): string {
+  const first = request.trim().split(/\r?\n/).find((line) => line.trim())?.trim() ?? "";
+  if (first.length <= 110) return first;
+  const cut = first.slice(0, 110);
+  return `${cut.slice(0, cut.lastIndexOf(" ") > 60 ? cut.lastIndexOf(" ") : 110).trimEnd()}…`;
+}
+
+
+// ---------- the route map: how the plan runs, start to finish ----------
+//
+//   START ─▶ [round 1: steps side by side run at the same time] ─▶ [round 2] ─▶ ... ─▶ KEEP
+//
+// Each card is one step, colored by the agent that does it.
+
+const LEVELS: Record<Difficulty, number> = { easy: 1, medium: 2, hard: 3 };
+
+function RouteMap({ waves, steps, stale, preview, onOpen }: {
+  waves: string[][];
+  steps: PlanStep[];
+  stale: boolean;
+  preview: boolean;   // unsaved edits: AI-Hub picks agents for new steps when you save
+  onOpen: (id: string) => void;
+}) {
+  const byId = new Map(steps.map((s, i) => [s.id, { step: s, number: i + 1 }]));
+  const agents = new Map<string, string>();
+  steps.forEach((s) => s.assignment && agents.set(s.assignment.agent_id, s.assignment.agent_name));
+  const together = waves.filter((w) => w.length > 1).reduce((n, w) => n + w.length, 0);
+
+  return (
+    <div className="rmap rise" aria-label="The order the steps run in" data-stale={stale}>
+      <div className="rmap-head">
+        <span className="rmap-title">The route</span>
+        {preview && <span className="rmap-preview">Unsaved changes · save to check the plan and pick agents</span>}
+        <span className="rmap-stats">
+          <b>{steps.length}</b> steps · <b>{waves.length}</b> round{waves.length === 1 ? "" : "s"}
+          {together > 0 && <> · <b>{together}</b> run side by side</>}
+        </span>
+        <span className="rmap-legend">
+          {[...agents].map(([id, name]) => (
+            <span key={id} className="rmap-agent" style={tint(agentColor(id))}>{name}</span>
+          ))}
+        </span>
+      </div>
+
+      <div className="rmap-track">
+        <div className="rmap-end" data-kind="start" title="Your request">
+          <span className="rmap-end-icon">▶</span>
+          <span className="rmap-end-text">Start</span>
+        </div>
+
+        {waves.map((wave, i) => (
+          <div key={i} className="rmap-leg">
+            <span className="rmap-link" aria-hidden="true" />
+            <div className="rmap-round" data-together={wave.length > 1}>
+              <div className="rmap-round-head">
+                <span className="rmap-round-no">{String(i + 1).padStart(2, "0")}</span>
+                <span className="rmap-round-tag">
+                  {wave.length > 1 ? `⇉ ${wave.length} at once` : "1 step"}
+                </span>
+              </div>
+              <div className="rmap-round-body">
+                {wave.map((id) => {
+                  const found = byId.get(id);
+                  if (!found) return null;
+                  const { step: st, number } = found;
+                  const a = st.assignment;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      className="rnode"
+                      data-unassigned={!a}
+                      style={tint(agentColor(a?.agent_id))}
+                      onClick={() => onOpen(id)}
+                      title="Open and edit this step"
+                    >
+                      <span className="rnode-bar">
+                        <span className="rnode-num">{number}</span>
+                        <span className="rnode-agent">{a ? a.agent_name : "No agent yet"}</span>
+                      </span>
+                      <span className="rnode-meta">
+                        <span className="rnode-type" data-type={st.type}>{st.type}</span>
+                        <span className="rnode-level" data-level={st.difficulty} title={`${st.difficulty} step`}>
+                          {[1, 2, 3].map((n) => <i key={n} data-on={n <= LEVELS[st.difficulty]} />)}
+                          <em>{st.difficulty}</em>
+                        </span>
+                      </span>
+                      <span className="rnode-title">{st.title || id}</span>
+                      <span className="rnode-foot">
+                        <span className="rnode-model">
+                          {a ? <>{a.model_label}{a.effort ? <i> · {a.effort}</i> : null}</> : "Pick one in the step"}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        ))}
+
+        <span className="rmap-link" aria-hidden="true" />
+        <div className="rmap-end" data-kind="finish" title="You see every change and the tests, then keep or discard">
+          <span className="rmap-end-icon rmap-flag" />
+          <span className="rmap-end-text">Keep</span>
+        </div>
+      </div>
     </div>
   );
 }

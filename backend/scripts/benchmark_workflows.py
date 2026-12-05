@@ -6,8 +6,10 @@ import json
 import os
 import random
 import shlex
-import statistics
+import shutil
 import socket
+import sqlite3
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -63,6 +65,46 @@ TASKS = {
 
 
 TRACE_ITEMS = 12
+
+# AI-Hub's own setting names for the Free models feature (aihub/free_models.py).
+FREE_KEYS = ("free_models", "free_catalog")
+
+
+def read_free_settings(db_path):
+    """The user's Free models settings, copied out of their real AI-Hub database.
+
+    The database is copied first, so the running app is never touched. Keys are not in it:
+    they stay in the OS keychain, which the benchmark reads the same way the app does.
+    """
+    db_path = Path(db_path)
+    if not db_path.exists():
+        return {}
+    with tempfile.TemporaryDirectory() as tmp:
+        for suffix in ("", "-wal", "-shm"):
+            source = Path(str(db_path) + suffix)
+            if source.exists():
+                shutil.copy2(source, Path(tmp) / (db_path.name + suffix))
+        conn = sqlite3.connect(str(Path(tmp) / db_path.name))
+        try:
+            rows = conn.execute("SELECT key, value_json FROM settings WHERE key IN (?, ?)", FREE_KEYS).fetchall()
+        except sqlite3.Error:
+            rows = []
+        finally:
+            conn.close()
+    return {key: json.loads(value) for key, value in rows}
+
+
+def free_models_ready(seed):
+    """Would Brain's planner really try free models with these settings and the saved keys?"""
+    from aihub.free_models import FreeModels
+    from aihub.secrets_store import default_store
+
+    class Stored:  # FreeModels only needs get_setting to read its settings
+        def get_setting(self, key, default=None):
+            return seed.get(key, default)
+
+    free = FreeModels(Stored(), default_store())
+    return free.usable("planning"), free.settings()
 
 
 # The script's own checks never write __pycache__ (agents' sandboxes can leave folders we can't delete).
@@ -176,6 +218,7 @@ async def trial(args, root, name, mode):
     planned = False
     retries = 0
     verification = None
+    free_log = []
     start = time.monotonic()
     try:
         async with asyncio.timeout(args.timeout):
@@ -190,6 +233,24 @@ async def trial(args, root, name, mode):
                     if mode == "brain":
                         main.app.state.summarizer.save_settings(SummarySettings(
                             provider="agent", agent_id=args.agent, model=args.model, effort=args.effort))
+                        if args.free_seed is not None:
+                            # The trial's database is new, so load the user's Free models settings into it
+                            # and count what the free models answer (they cost nothing and make no agent call).
+                            free = main.app.state.summarizer.free
+                            for key, value in args.free_seed.items():
+                                free.db.set_setting(key, value)
+                            real_ask = free.ask
+
+                            async def counted(job, *call_args, **call_kwargs):
+                                try:
+                                    answer, who = await real_ask(job, *call_args, **call_kwargs)
+                                except Exception as exc:
+                                    free_log.append({"job": job, "ok": False, "why": str(exc)[:200]})
+                                    raise
+                                free_log.append({"job": job, "ok": True, "who": who})
+                                return answer, who
+
+                            free.ask = counted
                         task = await main.create_brain_task(BrainCreate(
                             repo_path=str(repo), request=request, test_command=test))
                     if task and task.state == "planned":
@@ -256,6 +317,9 @@ async def trial(args, root, name, mode):
         # The work was right but the time limit hit first: raise --timeout rather than blame the agent.
         "timed_out_after_work": bool(error and error.startswith("TimeoutError") and passed and all(passed)),
         "no_changes": not changed,
+        "free_models": ({"enabled": True, "ok": sum(1 for e in free_log if e["ok"]),
+                         "failed": sum(1 for e in free_log if not e["ok"]), "calls": free_log}
+                        if mode == "brain" and args.free_seed is not None else None),
     }
 
 
@@ -272,10 +336,25 @@ def main():
                         help="Folder for trial repos; keep it outside any git repo")
     parser.add_argument("--repeat", type=int, default=1, help="Trials per task and workflow")
     parser.add_argument("--seed", type=int, default=683, help="Run order seed when repeating")
+    parser.add_argument("--free-models", action="store_true",
+                        help="Let Brain's small jobs (planning, triage) use the free models set up in AI-Hub, "
+                             "as the real app does. Default: they use the agent under test and are paid for.")
     parser.add_argument("--repo", type=Path, help="Local source repository for a custom case manifest")
     parser.add_argument("--manifest", type=Path, help="JSON with test_command and tasks keyed by case name")
     args = parser.parse_args()
     sys.path.insert(0, str(args.backend.resolve()))
+    args.free_seed = None
+    if args.free_models:
+        from aihub import config as real_config   # read before any trial changes the data folder
+
+        seed = read_free_settings(real_config.DB_PATH)
+        ready, free_settings = free_models_ready(seed)
+        if not ready:
+            parser.error("--free-models: free models are not ready in AI-Hub. Turn them on and save a key in "
+                         "Settings > Free models (and keep 'Planning' ticked), or run without --free-models.")
+        args.free_seed = seed
+        print("Free models on for Brain's small jobs: "
+              + ", ".join(f"{c.provider}/{c.model}" for c in free_settings.ladder), file=sys.stderr)
     args.scratch.mkdir(parents=True, exist_ok=True)
     inside = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=args.scratch,
                             capture_output=True, text=True)

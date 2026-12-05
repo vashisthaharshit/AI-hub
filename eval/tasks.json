@@ -1,0 +1,70 @@
+{
+  "project": "shopkit",
+  "base_test_count": 12,
+  "tasks": {
+    "bulk-discount": {
+      "title": "Fix bulk discount and tax rounding",
+      "difficulty": "easy",
+      "kind": "bug fix",
+      "areas": ["backend"],
+      "allowed_paths": ["shopkit/pricing.py", "tests/"],
+      "prompt": "Fix two pricing bugs in shopkit (shopkit/pricing.py).\n1. Customers who buy exactly 10 items in total do not get the 10% bulk discount. The discount must apply at 10 or more items.\n2. The 18% GST is truncated to whole paise, so amounts lose a paisa. Round the tax to the nearest paisa with halves rounding up (for example 4.5 paise becomes 5). Round the bulk discount the same way.\nKeep the return format of order_total unchanged. Add regression tests for both bugs."
+    },
+    "cancel-stock": {
+      "title": "Diagnose stock problems from support tickets",
+      "difficulty": "medium",
+      "kind": "diagnosis",
+      "areas": ["backend"],
+      "allowed_paths": ["shopkit/orders.py", "shopkit/storage.py", "shopkit/api.py", "tests/"],
+      "prompt": "Three support tickets about stock in shopkit:\n(a) After customers cancel orders, the products stay out of stock even though nothing was shipped.\n(b) A customer had the same product on two lines of one order. The order went through although we did not have enough, and stock went negative.\n(c) Cancelling an order that is already cancelled must keep failing (the API answers 409) and must never change stock.\nFind the root causes and fix them. A failed order must not change any stock. Add regression tests for each ticket."
+    },
+    "coupons": {
+      "title": "Add coupon codes",
+      "difficulty": "medium",
+      "kind": "feature",
+      "areas": ["backend"],
+      "allowed_paths": ["shopkit/", "tests/", "README.md"],
+      "prompt": "Add coupon codes to shopkit.\n- A coupon is a dict {\"code\": str, \"kind\": \"percent\" or \"fixed\", \"value\": int, \"min_subtotal_cents\": int (optional, default 0)}. For percent coupons value is the percentage; for fixed coupons it is paise.\n- Storage: add JsonStore.put_coupon(coupon) and JsonStore.get_coupon(code) (None when unknown). Coupons are saved in the JSON file; existing JSON files without coupons must still load.\n- Pricing: order_total(lines, coupon=None). Apply the bulk discount first, then the coupon to (subtotal - discount), then tax on what is left. A percent coupon amount rounds half up to whole paise. A coupon can never make the amount negative. The result gets a new key \"coupon\" (paise taken off by the coupon, 0 without a coupon); \"discount\" stays the bulk discount only; total = subtotal - discount - coupon + tax.\n- If the subtotal (before any discount) is below min_subtotal_cents, raise CouponError. Define CouponError in shopkit/pricing.py.\n- Orders: place_order(store, user_id, items, coupon_code=None). An unknown code raises CouponError and changes nothing. A placed order stores \"coupon_code\" (None without one).\n- API: POST /orders accepts an optional \"coupon_code\". A CouponError returns 400 {\"error\": message}.\nAdd tests."
+    },
+    "order-history": {
+      "title": "Order status history, backend to frontend",
+      "difficulty": "hard",
+      "kind": "full-stack feature",
+      "areas": ["backend", "api", "frontend"],
+      "allowed_paths": ["shopkit/", "tests/", "web/", "README.md"],
+      "prompt": "Add an order status history to shopkit, from storage to the frontend.\n- Every order gets \"history\": a list of {\"status\": str, \"at\": str}, where at is an ISO-8601 UTC timestamp (for example 2026-12-05T10:30:00+00:00). place_order records {\"status\": \"placed\"}; cancel_order appends {\"status\": \"cancelled\"}.\n- Orders saved before this change have no \"history\" key: treat it as an empty list (cancelling such an order still works and appends the entry).\n- API: GET /orders/<id>/history returns 200 {\"history\": [...]}, or 404 for an unknown order.\n- web/client.js: add getOrderHistory(id) that calls GET /orders/<id>/history.\n- web/render.js: add and export renderHistory(history). It returns <ol class=\"history\"> with one <li data-status=\"STATUS\"> per entry, in order, whose text contains the status and the timestamp. Escape all text. For an empty list it returns <p class=\"history-empty\">No history yet</p>.\nAdd backend and frontend tests."
+    },
+    "memory-store": {
+      "title": "Refactor storage into MemoryStore and JsonStore",
+      "difficulty": "hard",
+      "kind": "refactor",
+      "areas": ["backend", "tests"],
+      "allowed_paths": ["shopkit/", "tests/", "README.md"],
+      "prompt": "Refactor shopkit's storage. Today JsonStore is used both in memory (no path) and with a file.\n- Create MemoryStore in shopkit/storage.py: in memory only, it never touches the disk.\n- JsonStore(path) is for files only: it now requires a path and raises TypeError or ValueError without one. It must keep reading existing JSON files.\n- Both have the same methods (get_product, list_products, put_product, add_order, get_order, list_orders, update_order). Put the shared logic in one base class instead of copying it.\n- Add make_store(path=None) in shopkit/storage.py: MemoryStore when path is None, otherwise JsonStore(path).\n- Update every caller and test that creates an in-memory store (JsonStore() with no path) to use MemoryStore.\nThe behaviour of the API and the CLI must not change, and all existing tests must keep passing."
+    },
+    "validation": {
+      "title": "Field validation for orders, API and frontend",
+      "difficulty": "medium",
+      "kind": "cross-cutting",
+      "areas": ["api", "frontend"],
+      "allowed_paths": ["shopkit/", "tests/", "web/", "README.md"],
+      "prompt": "POST /orders in shopkit crashes on bad input. Make it return 400 {\"error\": {\"field\": FIELD, \"message\": str}} instead, reporting only the first problem, checked in this order:\n1. body is not a dict, or user_id is missing or not a non-empty string -> field \"user_id\"\n2. items is missing, not a list, or empty -> field \"items\"\n3. for each item at index i: not a dict -> \"items[i]\"; product_id missing or not a string -> \"items[i].product_id\"; qty not an int (booleans do not count) or below 1 -> \"items[i].qty\"\nValid bodies behave as before (201, or 409 for stock problems). No input may raise an exception out of Api.handle.\nIn web/render.js add and export renderFieldError(error), which returns <p class=\"field-error\" data-field=\"FIELD\">MESSAGE</p> with the field and message escaped.\nAdd tests."
+    },
+    "wishlist": {
+      "title": "Wishlist with price-drop alerts, everywhere",
+      "difficulty": "hard",
+      "kind": "large multi-part feature",
+      "areas": ["backend", "api", "cli", "frontend"],
+      "allowed_paths": ["shopkit/", "tests/", "web/", "README.md"],
+      "prompt": "Add a wishlist to shopkit across storage, catalog, API, CLI and frontend.\n- Storage (JsonStore): get_wishlist(user_id) returns the list of product ids in the order added ([] if none); add_to_wishlist(user_id, product_id) adds without duplicates; remove_from_wishlist(user_id, product_id) removes and does nothing if absent. Wishlists are saved in the JSON file; old files without wishlists still load.\n- Catalog: update_price(store, product_id, new_price_cents) sets the price and returns the sorted list of user ids whose wishlist contains the product when the price went down, otherwise []. An unknown product raises KeyError.\n- API: GET /users/<user_id>/wishlist -> 200 {\"items\": [product dicts]} (skip products that no longer exist). POST /users/<user_id>/wishlist with body {\"product_id\": str} -> 201 {\"items\": [...]}, or 404 for an unknown product. DELETE /users/<user_id>/wishlist/<product_id> -> 200 {\"items\": [...]}.\n- CLI: \"wish USER PID\" adds a product; \"wishlist USER\" prints the wishlisted product names, one per line.\n- web/client.js: getWishlist(userId), addToWishlist(userId, productId), removeFromWishlist(userId, productId) using the routes above.\n- web/render.js: add and export renderWishlist(items), returning <ul class=\"wishlist\"> with one <li data-id=\"ID\"> per item containing its name and formatPrice(price_cents); for an empty list <p class=\"wishlist-empty\">Your wishlist is empty</p>.\nAdd tests."
+    },
+    "search": {
+      "title": "Better product search from customer complaints",
+      "difficulty": "medium",
+      "kind": "feature from complaints",
+      "areas": ["backend"],
+      "allowed_paths": ["shopkit/catalog.py", "shopkit/api.py", "shopkit/cli.py", "tests/"],
+      "prompt": "Customers say shopkit's search is bad: typing \"usb\" finds nothing although we sell \"USB-C Cable\", searching \"audio\" (a tag) finds nothing, and the order of results looks random. Improve catalog.search (used by GET /products/search and the CLI search command):\n- case-insensitive;\n- every word of the query must match the product's name or one of its tags (substring match per word);\n- ranking: names equal to the whole query first, then names starting with the query, then the rest; ties sorted by name A to Z (case-insensitive);\n- a blank or whitespace-only query returns no results.\nAdd tests."
+    }
+  }
+}

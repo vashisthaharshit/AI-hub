@@ -193,6 +193,11 @@ class Brain:
                 try:
                     data = planner.parse(answer)
                     questions = [] if final else planner.questions_of(data)
+                    if questions and attempt == 0 and planner.is_specific(task.request):
+                        # The request already says what to do: don't stop to ask, plan it once more.
+                        problems = ["The request is specific enough. Do not ask questions: make the best plan "
+                                    "you can, and put any assumption in the step brief."]
+                        continue
                     if questions:
                         task.questions, task.answers, task.plan, task.state = questions, [], None, "asking"
                         return self._save(task)

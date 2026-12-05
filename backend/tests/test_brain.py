@@ -83,6 +83,15 @@ def test_proportional_plan_keeps_review_unless_a_focused_step_has_a_check():
     assert planner.build_plan([work], signals=signals, proportional=True).waves == [["s1"], ["review"]]
 
 
+def test_proportional_plan_skips_review_for_a_medium_step_with_a_check_but_not_a_hard_one():
+    work = PlanStep(id="s1", title="Add it", brief="Edit a.py and b.py", done_when="The check passes",
+                    type="build", difficulty="medium", files=["a.py", "b.py"], check="python -m unittest")
+    signals = {"a.py": {"is_file": True}, "b.py": {"is_file": True}}
+    assert planner.build_plan([work.model_copy(deep=True)], signals=signals, proportional=True).waves == [["s1"]]
+    work.difficulty = "hard"
+    assert planner.build_plan([work], signals=signals, proportional=True).waves == [["s1"], ["review"]]
+
+
 def test_proportional_plan_serializes_unknown_file_scope():
     first = PlanStep(id="s1", title="Find it", brief="Locate the cause", done_when="Cause found",
                      type="explore", difficulty="easy")
@@ -216,6 +225,21 @@ def test_questions_then_plan(tmp_path, repo):
     task = asyncio.run(b.plan(task.id, BrainPlanRequest(answers=["The login page"])))
     assert task.state == "planned"
     assert "A: The login page" in b.summarizer.calls[-1] and "Do not ask more questions" in b.summarizer.calls[-1]
+
+
+def test_specific_request_is_planned_not_questioned(tmp_path, repo):
+    b = brain(tmp_path, ['{"questions": ["Which file?"]}', PLAN])
+    request = ("Add a wishlist feature: users can add and remove products, list their wishlist with current "
+               "prices, and the CLI gets matching commands, with tests for each part")
+    task = asyncio.run(b.create(BrainCreate(repo_path=str(repo), request=request, plan=True)))
+    assert task.state == "planned" and not task.questions
+    assert "Do not ask questions" in b.summarizer.calls[-1]
+
+
+def test_vague_request_still_asks(tmp_path, repo):
+    b = brain(tmp_path, ['{"questions": ["Which page?"]}'])
+    task = asyncio.run(b.create(BrainCreate(repo_path=str(repo), request="make the app better", plan=True)))
+    assert task.state == "asking" and len(b.summarizer.calls) == 1
 
 
 def test_one_retry_when_the_plan_has_problems(tmp_path, repo):

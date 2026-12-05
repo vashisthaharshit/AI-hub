@@ -55,7 +55,13 @@ Rules:
 - Use the "Code that looks related" facts: real file paths, sizes, who depends on what, which tests exist.
   A step that changes a big file, many files, or a file many others use is not "easy".
 - Don't add a final review step; it is added for you.
-- Only if the request is too vague to plan well, ask at most {MAX_QUESTIONS} short questions instead.
+- Ask questions ONLY when the request is so vague that you cannot tell what to build or where (e.g. "make the app
+  better"). A request that says what to add or change is NOT vague, even if some details are open: choose the
+  most reasonable reading, put your assumption in the step brief, and plan. Never ask about things you can
+  decide yourself (names, formats, wording). If you must ask, at most {MAX_QUESTIONS} short questions.
+- Rate difficulty honestly: "easy" = a small, local change (about 1-2 files, no design decisions), even if it
+  adds tests; "medium" = several files or real design choices; "hard" = large, risky or cross-cutting work.
+  Don't rate a small change "medium" to be safe: bigger models and extra review steps cost real money.
 
 Answer with JSON only, one of:
 {{"questions": ["..."]}}
@@ -97,6 +103,15 @@ def parse(answer: str) -> dict:
     if not isinstance(data, dict):
         raise PlanError("The planner's answer isn't a JSON object.")
     return data
+
+
+SPECIFIC_WORDS = 20
+
+
+def is_specific(request: str) -> bool:
+    """A request that already says what to do. A planner that still wants to ask
+    questions about it is being over-careful, so it is told to just plan."""
+    return len(request.split()) >= SPECIFIC_WORDS
 
 
 def questions_of(data: dict) -> list[str]:
@@ -292,9 +307,9 @@ def check(steps: list[PlanStep], signals: dict[str, dict] | None = None, *,
     review = reviews[0] if reviews else None
     if proportional and review is None and len(work) == 1:
         step = work[0]
-        checked_files = (1 <= len(step.files) <= 3 and signals
+        checked_files = (1 <= len(step.files) <= 4 and signals
                          and all(signals.get(path, {}).get("is_file") for path in step.files))
-        if step.difficulty == "easy" and step.type in ("fix", "build", "test") and checked_files and step.check:
+        if step.difficulty in ("easy", "medium") and step.type in ("fix", "build", "test") and checked_files and step.check:
             notes.append("The step's check command is required to pass. No separate review is scheduled.")
             return work, notes, problems
     if review is None:
