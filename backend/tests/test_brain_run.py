@@ -52,7 +52,9 @@ class Scripted(AgentAdapter):
     async def run(self, prompt, workdir: Path, options: RunOptions | None = None):
         options = options or RunOptions()
         self.prompts.append((prompt, options))
-        if options.resume_session_id:
+        if options.resume_session_id and "Next step of the same task" in prompt:
+            title = re.search(r"Your step: (.+)", prompt).group(1).strip()   # a new step in a warm session
+        elif options.resume_session_id:
             title = self.sessions[options.resume_session_id]
         elif "conflict markers" in prompt:
             title = "#conflict"
@@ -156,6 +158,7 @@ def test_sequential_plan_then_keep(tmp_path, repo):
               "Review all changes": [{}]}
     db, adapter, runner = setup(tmp_path, repo, script, [step("s1", "API"), step("s2", "Tests", deps=["s1"])],
                                 test_command=cmd("import sys; sys.exit(0)"))
+    runner.reuse_sessions = False    # this test is about what a FRESH session is told
 
     async def go():
         await runner.start("t1")
@@ -171,7 +174,8 @@ def test_sequential_plan_then_keep(tmp_path, repo):
         assert files == {"api.py", "test_api.py"}
         # the second step's brief says what the first step did, and the memory note
         second = next(p for p, _ in adapter.prompts if "Your step: Tests" in p)
-        assert "[done] API" in second and "login() lives in api.py" in second
+        assert "1. done (fake)" in second and "login() lives in api.py" in second
+        assert "Files changed so far by earlier steps: api.py" in second
         task = await runner.keep("t1")
         assert task.execution.state == "kept" and "git merge aihub/brain-t1" in task.execution.message
         assert "api.py" in git(repo, "show", "--stat", "aihub/brain-t1")
@@ -323,6 +327,143 @@ def test_recover_marks_running_plans_stopped(tmp_path, repo):
     runner.brain._save(task)
     runner.recover()
     assert runner.brain.get("t1").execution.state == "stopped"
+
+
+# ---------- saving paid tokens: warm sessions and skipped reviews ----------
+
+def ok_check(name="ok"):
+    return cmd(f"import sys; sys.exit(0)  # {name}")
+
+
+def checked(sid, title, deps=(), files=()):
+    s = step(sid, title, deps=deps, files=files)
+    s.check = cmd("import sys; sys.exit(0)")
+    return s
+
+
+def test_next_step_continues_the_previous_session(tmp_path, repo):
+    script = {"API": [{"files": {"api.py": "def login():\n    return 1\n"}}],
+              "Tests": [{"files": {"test_api.py": "from api import login\n"}}], "Review all changes": [{}]}
+    db, adapter, runner = setup(tmp_path, repo, script, [step("s1", "API"), step("s2", "Tests", deps=["s1"])])
+
+    async def go():
+        await runner.start("t1")
+        task = await until(runner, {"done", "failed", "waiting"})
+        ex = task.execution
+        assert ex.state == "done", ex.message
+        first, second = adapter.prompts[0], adapter.prompts[1]
+        assert first[1].resume_session_id is None
+        # step 2 went into step 1's session: a short follow-up, not a new brief
+        assert second[1].resume_session_id == "s-API-0"
+        assert second[0].startswith("Next step of the same task") and "Your step: Tests" in second[0]
+        assert "The plan:" not in second[0] and "The whole task" not in second[0]
+        assert ex.steps["s1"].run_id == ex.steps["s2"].run_id
+        # the review is a fresh pair of eyes, never a continuation
+        review = next(o for p, o in adapter.prompts if "Your step: Review all changes" in p)
+        assert review.resume_session_id is None
+        assert any("continuing the previous step's session" in e.text for e in ex.log)
+
+    asyncio.run(go())
+
+
+def test_a_different_model_starts_a_new_session(tmp_path, repo):
+    script = {"API": [{"files": {"api.py": "1\n"}}], "Tests": [{"files": {"t.py": "2\n"}}], "Review all changes": [{}]}
+    db, adapter, runner = setup(tmp_path, repo, script, [step("s1", "API"), step("s2", "Tests", deps=["s1"])])
+    task = runner.brain.get("t1")
+    task.plan.steps[1].assignment = task.plan.steps[1].assignment.model_copy(update={"model": "big"})
+    runner.brain._save(task)
+
+    async def go():
+        await runner.start("t1")
+        task = await until(runner, {"done", "failed", "waiting"})
+        assert task.execution.state == "done", task.execution.message
+        tests = next(o for p, o in adapter.prompts if "Your step: Tests" in p)
+        assert tests.resume_session_id is None and tests.model == "big"
+        assert task.execution.steps["s1"].run_id != task.execution.steps["s2"].run_id
+
+    asyncio.run(go())
+
+
+def test_a_cold_session_is_not_continued(tmp_path, repo, monkeypatch):
+    from aihub.brain import executor
+    monkeypatch.setattr(executor, "WARM_SECONDS", -1)    # the prompt cache has already expired
+    script = {"API": [{"files": {"api.py": "1\n"}}], "Tests": [{"files": {"t.py": "2\n"}}], "Review all changes": [{}]}
+    db, adapter, runner = setup(tmp_path, repo, script, [step("s1", "API"), step("s2", "Tests", deps=["s1"])])
+
+    async def go():
+        await runner.start("t1")
+        task = await until(runner, {"done", "failed", "waiting"})
+        assert task.execution.state == "done", task.execution.message
+        tests = next(o for p, o in adapter.prompts if "Your step: Tests" in p)
+        assert tests.resume_session_id is None
+
+    asyncio.run(go())
+
+
+def test_review_is_skipped_when_every_step_is_verified(tmp_path, repo):
+    script = {"API": [{"files": {"api.py": "1\n"}}], "Tests": [{"files": {"t.py": "2\n"}}]}
+    db, adapter, runner = setup(tmp_path, repo, script, [checked("s1", "API"), checked("s2", "Tests", deps=["s1"])])
+
+    async def go():
+        await runner.start("t1")
+        task = await until(runner, {"done", "failed", "waiting"})
+        ex = task.execution
+        assert ex.state == "done", ex.message
+        assert ex.steps["s1"].evidence == "verified" and ex.steps["s2"].evidence == "verified"
+        assert ex.steps["review"].state == "skipped" and "would only add cost" in ex.steps["review"].message
+        assert not any("Your step: Review all changes" in p for p, _ in adapter.prompts)   # no paid review call
+        assert "2 of 3 steps passed, 1 skipped" in ex.message
+
+    asyncio.run(go())
+
+
+def test_review_stays_when_the_work_was_not_verified(tmp_path, repo):
+    script = {"API": [{"files": {"api.py": "1\n"}}], "Review all changes": [{}]}
+    db, adapter, runner = setup(tmp_path, repo, script, [step("s1", "API")])    # no check command, no tests
+
+    async def go():
+        await runner.start("t1")
+        task = await until(runner, {"done", "failed", "waiting"})
+        assert task.execution.state == "done" and task.execution.steps["s1"].evidence == "self"
+        assert task.execution.steps["review"].state == "passed"
+        assert any("Your step: Review all changes" in p for p, _ in adapter.prompts)
+
+    asyncio.run(go())
+
+
+def test_review_stays_in_best_mode(tmp_path, repo):
+    script = {"API": [{"files": {"api.py": "1\n"}}], "Review all changes": [{}]}
+    db, adapter, runner = setup(tmp_path, repo, script, [checked("s1", "API")])
+    task = runner.brain.get("t1")
+    task.mode = "best"
+    runner.brain._save(task)
+
+    async def go():
+        await runner.start("t1")
+        task = await until(runner, {"done", "failed", "waiting"})
+        assert task.execution.state == "done" and task.execution.steps["s1"].evidence == "verified"
+        assert task.execution.steps["review"].state == "passed"
+
+    asyncio.run(go())
+
+
+def test_a_fresh_step_is_told_what_the_code_graph_knows(tmp_path, repo):
+    (repo / "api.py").write_text("def login():\n    return 1\n", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "api")
+    script = {"API": [{"files": {"api.py": "def login():\n    return 2\n"}}], "Review all changes": [{}]}
+    db, adapter, runner = setup(tmp_path, repo, script, [step("s1", "API", files=["api.py"])])
+
+    async def go():
+        await runner.start("t1")
+        task = await until(runner, {"done", "failed", "waiting"})
+        assert task.execution.state == "done", task.execution.message
+        first = next(p for p, _ in adapter.prompts if "Your step: API" in p)
+        assert "What the code graph already knows" in first and "api.py" in first
+        # the part before "--- This step ---" is identical for every step, so a prompt cache can reuse it
+        assert first.index("The whole task") < first.index("--- This step ---") < first.index("Your step: API")
+
+    asyncio.run(go())
 
 
 # ---------- memory ----------

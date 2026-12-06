@@ -29,6 +29,15 @@ counted in learning. A concrete check failure gets one focused correction in the
 Other first failures can get a stronger assignment through the router. After that, you decide:
 retry, skip the step, or stop.
 
+Saving paid tokens (see also planner.merge_same_agent and router._warm_choice):
+  - a step that follows another one with the same agent and model continues that
+    session (_reuse_session) instead of starting cold: the agent already knows the
+    repo and the earlier steps, and the provider's prompt cache is still warm
+  - the final review is skipped when every step was independently verified
+    (_review_redundant): a second paid opinion on checked work costs more than it finds
+  - a cold start gets only what it needs: the code graph's facts for the step's files
+    and the list of files changed so far, not the whole conversation
+
 "Approve each step": before every wave AI-Hub waits; you can edit the briefs.
 Everything is saved after each change, so a plan stopped (or cut off by
 closing AI-Hub) continues from the wave it was in.
@@ -38,6 +47,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+import time
 from pathlib import Path
 
 from aihub import checks, config, worktree
@@ -56,6 +66,8 @@ from aihub.usage import BUDGET_PREFIX, BudgetExceeded, Meter
 TEST_TAIL = 1500
 MAX_LOG = 200
 USD_SERIAL_SHARE = 0.3   # below this share of the USD budget left, parallel steps run one at a time
+WARM_SECONDS = 240       # a provider's prompt cache lasts about 5 minutes; after that a session is cold anyway
+FACTS_CHARS = 1500       # most of the code graph's facts a cold start gets
 
 
 def run_one_by_one(steps: int, max_usd: float | None, spent_usd: float) -> bool:
@@ -86,6 +98,9 @@ class BrainRunner:
         self._gate_locks: dict[str, asyncio.Lock] = {}
         self._tokens: dict[str, tuple[str, str, str]] = {}   # memory token -> (task id, step id, folder)
         self._last_tests: dict[str, tuple[int, str]] = {}    # task id -> latest test run (code, output)
+        # task id -> the session the last sequential step ended in: (run id, agent, model, folder, finished at)
+        self._warm: dict[str, tuple[str, str, str | None, str, float]] = {}
+        self.reuse_sessions = True
 
     # ================= public =================
 
@@ -336,6 +351,7 @@ class BrainRunner:
         await self._agents()
         task = self.brain.get(task_id)
         waves = task.plan.waves
+        self._warm.pop(task_id, None)
 
         for i in range(task.execution.wave, len(waves)):
             self._mut(task_id, lambda t, i=i: setattr(t.execution, "wave", i))
@@ -345,6 +361,14 @@ class BrainRunner:
             if not ids:
                 continue
             todo = [sid for sid in ids if task.execution.steps[sid].state not in ("passed", "skipped")]
+            if len(todo) == 1 and self._step(task, todo[0]).type == "review" \
+                    and self._review_redundant(task, self._step(task, todo[0])):
+                why = ("Skipped: every step was independently checked (its check command, or new tests, passed), "
+                       "so a separate review would only add cost.")
+                title = self._step(task, todo[0]).title
+                self._mut(task_id, lambda t, sid=todo[0]: (self._set_step(t, sid, state="skipped", message=why),
+                                                           self._log(t.execution, f"{title}: {why}")))
+                continue
             if task.approval == "each" and todo:
                 titles = ", ".join(self._step(task, s).title for s in todo)
                 answer = await self._ask(task_id, "approve", todo,
@@ -375,9 +399,29 @@ class BrainRunner:
             t.execution.wave = len(t.plan.waves)
             t.execution.finished_at = now_iso()
             passed = sum(p.state == "passed" for p in t.execution.steps.values())
-            t.execution.message = f"Done: {passed} of {len(t.execution.steps)} steps passed. Review the changes, then Keep or Discard."
+            skipped = sum(p.state == "skipped" for p in t.execution.steps.values())
+            t.execution.message = (f"Done: {passed} of {len(t.execution.steps)} steps passed"
+                                   + (f", {skipped} skipped" if skipped else "")
+                                   + ". Review the changes, then Keep or Discard.")
             self._log(t.execution, "All steps finished.")
+        self._warm.pop(task_id, None)
         self._mut(task_id, done)
+
+    def _review_redundant(self, task: BrainTask, review: PlanStep) -> bool:
+        """True when a separate review would only repeat what the checks already proved.
+
+        A review is worth its (paid, cold-start) cost when nothing independent looked at the work.
+        Balanced mode needs every step "verified" (its check command passed, or tests passed with new
+        tests); Cheapest also accepts "the repo's tests passed". Best mode, a review the user picked
+        an agent for, a skipped or unchecked step, or any warning: the review stays."""
+        if task.mode == "best" or (review.assignment and review.assignment.manual) or not task.execution:
+            return False
+        levels = {"verified"} if task.mode == "balanced" else {"verified", "tests"}
+        work = [s for s in task.plan.steps if s.type != "review"]
+        progress = task.execution.steps
+        return bool(work) and all(
+            s.id in progress and progress[s.id].state == "passed" and progress[s.id].evidence in levels
+            and not progress[s.id].warnings for s in work)
 
     async def _prepare(self, task: BrainTask) -> None:
         """The task's worktree (made once; reused when continuing) and the baseline tests."""
@@ -444,10 +488,6 @@ class BrainRunner:
         run: RunInfo | None = None
         attempt = failures = busy = 0
         try:
-            prompt = self._brief(task, step, folder, parallel)
-            if step.type == "review":
-                changed, added, removed = await worktree.diff_stats(folder, task.execution.base_commit)
-                prompt += f"\n\nActual diff from the task base ({added} added, {removed} removed): " + ", ".join(changed[:30])
             progress = task.execution.steps[sid]
             previous = self.db.get_run(progress.run_id) if progress.run_id else None
             if previous and previous.worktree_path == str(folder) and not self.runs.is_active(previous.id):
@@ -465,7 +505,16 @@ class BrainRunner:
                     finally:
                         if run is None:
                             self.runs.end_step(previous.id)
+            if run is None and not parallel and step.type != "review":
+                run = await self._reuse_session(task, step, folder, assignment, token)
+                if run is not None:
+                    assignment = assignment.model_copy(update={"model": run.model, "effort": run.effort})
             if run is None:
+                prompt = self._brief(task, step, folder, parallel,
+                                     changed=await self._changed_so_far(task, folder), facts=await self._step_facts(task, step))
+                if step.type == "review":
+                    changed, added, removed = await worktree.diff_stats(folder, task.execution.base_commit)
+                    prompt += f"\n\nActual diff from the task base ({added} added, {removed} removed): " + ", ".join(changed[:30])
                 run = await self._start_run(task, step, folder, base, assignment, prompt, token,
                                             test_command=task.test_command if judge_tests else None)
             while True:
@@ -502,9 +551,12 @@ class BrainRunner:
                     self._mut(task_id, lambda t: (self._set_step(t, sid, state="passed", message=summary, evidence=evidence,
                                                                  evidence_detail=detail, warnings=warnings),
                                                   self._log(t.execution, f"{step.title}: passed ({detail}).")))
+                    if not parallel and run.state == "succeeded":
+                        self._warm[task_id] = (run.id, run.agent_id, run.model, str(folder), time.monotonic())
                     return True
                 self._mut(task_id, lambda t: (self._set_step(t, sid, state="failed", message=why),
                                               self._log(t.execution, f"{step.title}: didn't pass ({why[:120]}).")))
+                self._warm.pop(task_id, None)
                 failures += 1
                 if failures == 1 and actionable:
                     self._log_now(task_id, f"{step.title}: retrying the specific check failure in the same session.")
@@ -659,6 +711,7 @@ class BrainRunner:
     # ================= parallel steps =================
 
     async def _do_parallel(self, task_id: str, ids: list[str]) -> bool:
+        self._warm.pop(task_id, None)   # parallel work and merging change the folder under any earlier session
         task = self.brain.get(task_id)
         repo = Path(task.repo_path)
         main = Path(task.execution.worktree_path)
@@ -874,6 +927,7 @@ class BrainRunner:
                                           setattr(t.execution, "final_test_output", _tail(output, 4000))))
 
     async def _fixup(self, task_id: str, label: str, prompt: str) -> RunInfo:
+        self._warm.pop(task_id, None)   # a fix-up changes the folder under any earlier session
         task = self.brain.get(task_id)
         main = Path(task.execution.worktree_path)
         a = router.strongest(await self._agents())
@@ -983,24 +1037,41 @@ class BrainRunner:
                 "- <one short fact later steps should know: a decision, where something is, a gotcha; with file paths>\n"
                 "(1-3 notes, or leave NOTES empty)")
 
-    def _brief(self, task: BrainTask, step: PlanStep, folder: Path, parallel: bool) -> str:
+    def _brief(self, task: BrainTask, step: PlanStep, folder: Path, parallel: bool,
+               changed: list[str] | None = None, facts: str | None = None) -> str:
+        """The first message of a fresh session.
+
+        Built so the first part is the SAME for every step of the task (the intro, the whole task,
+        the plan's titles, the tools and the reporting rules): a provider's prompt cache can reuse it
+        across steps. What changes from step to step (what is done, your step, notes) comes last."""
         ex = task.execution
         lines = ["You are one of several AI coding agents working on one task in this repository. "
                  "Each agent does one step of a plan. Do only your step.", "",
                  f"The whole task: {task.request}", "", "The plan:"]
+        lines += [f"{n}. {s.title}" for n, s in enumerate(task.plan.steps, start=1)]
+        lines += ["", "Tools: if you have the aihub_memory tools, use them before exploring the repo yourself: "
+                      "related (the files, routes and tests connected to a feature, e.g. \"login\"), impact (what "
+                      "depends on a file), tests_for (the tests of a file), find_code (where a name is defined, used "
+                      "and called) and search_notes; add_note for anything later steps should know.",
+                  "Don't commit and don't run git push: AI-Hub handles git.", "", self._report_rules(), "",
+                  "--- This step ---"]
+        status = []
         for n, s in enumerate(task.plan.steps, start=1):
             prog = ex.steps.get(s.id)
             if s.id == step.id:
-                mark = "YOU"
+                status.append(f"{n}. YOU")
             elif prog and prog.state == "passed":
-                mark = "done"
+                who = f" ({prog.agent_id}): {prog.message}" if prog.message else ""
+                status.append(f"{n}. done{who}")
             elif prog and prog.state == "skipped":
-                mark = "skipped"
-            else:
-                mark = "later" if not parallel or s.id not in self._wave_of(task, step.id) else "at the same time"
-            who = f" ({prog.agent_id}): {prog.message}" if prog and prog.state == "passed" and prog.message else ""
-            lines.append(f"{n}. [{mark}] {s.title}{who}")
-        lines += ["", f"Your step: {step.title}", f"What to do: {step.brief}", f"Done when: {step.done_when}"]
+                status.append(f"{n}. skipped")
+            elif parallel and s.id in self._wave_of(task, step.id):
+                status.append(f"{n}. at the same time as you")
+        if status:
+            lines += ["Progress so far:", *status, ""]
+        if changed:
+            lines += [f"Files changed so far by earlier steps: {', '.join(changed[:20])}", ""]
+        lines += [f"Your step: {step.title}", f"What to do: {step.brief}", f"Done when: {step.done_when}"]
         if step.check:
             lines.append(f"After you finish, AI-Hub runs this check; it must exit with 0: {step.check}")
         if step.files:
@@ -1016,16 +1087,74 @@ class BrainRunner:
                       "Start with changed files, callers and relevant tests. Fix small issues directly and flag larger ones."]
         if criteria := checks.acceptance_brief(task.controls):
             lines += ["", criteria]
+        if facts:
+            lines += ["", "What the code graph already knows about the files this step touches "
+                          "(so you don't have to search for it):", facts]
         notes = self.memory.search(f"{step.title} {step.brief}", workspace_id=task.workspace_id, task_id=task.id,
                                    folder=folder, files=step.files, limit=5)
         if notes:
             lines += ["", "What earlier steps and past tasks learned (project memory):", format_notes(notes)]
-        lines += ["", "Tools: if you have the aihub_memory tools, use them before exploring the repo yourself: "
-                      "related (the files, routes and tests connected to a feature, e.g. \"login\"), impact (what "
-                      "depends on a file), tests_for (the tests of a file), find_code (where a name is defined, used "
-                      "and called) and search_notes; add_note for anything later steps should know.",
-                  "Don't commit and don't run git push: AI-Hub handles git.", "", self._report_rules()]
         return "\n".join(lines)
+
+    def _followup_brief(self, step: PlanStep) -> str:
+        """The next step, sent into the session that did the step before it (it remembers the task and the repo)."""
+        lines = ["Next step of the same task, in the same worktree. You remember the task, the plan and the earlier "
+                 "steps: don't redo them.", "", f"Your step: {step.title}", f"What to do: {step.brief}",
+                 f"Done when: {step.done_when}"]
+        if step.check:
+            lines.append(f"After you finish, AI-Hub runs this check; it must exit with 0: {step.check}")
+        if step.files:
+            new = f" (new: {', '.join(step.new_files)})" if step.new_files else ""
+            lines.append(f"Files you'll likely change: {', '.join(step.files)}{new}")
+        lines += ["Don't commit and don't run git push: AI-Hub handles git.", "", self._report_rules()]
+        return "\n".join(lines)
+
+    async def _reuse_session(self, task: BrainTask, step: PlanStep, folder: Path, a: StepAssignment,
+                             token: str) -> RunInfo | None:
+        """Continue the session the previous step ended in, if it is the same agent and model, in this
+        folder, and still warm. None = start a fresh session."""
+        warm = self._warm.get(task.id)
+        if not self.reuse_sessions or not warm:
+            return None
+        run_id, agent_id, model, where, at = warm
+        if (agent_id != a.agent_id or model != a.model or where != str(folder)
+                or time.monotonic() - at > WARM_SECONDS or self.runs.is_active(run_id)):
+            return None
+        previous = self.db.get_run(run_id)
+        if not previous or previous.state != "succeeded" or not previous.session_id or previous.worktree_path != where:
+            return None
+        self.runs.set_step_memory(run_id, token)
+        try:
+            run = await self.runs.follow_up(run_id, self._followup_brief(step), model=previous.model,
+                                            effort=a.effort or previous.effort)
+        except (RunError, KeyError):
+            self.runs.end_step(run_id)
+            return None
+        self._log_now(task.id, f"{step.title}: continuing the previous step's session (no new start-up cost).")
+        return run
+
+    async def _changed_so_far(self, task: BrainTask, folder: Path) -> list[str]:
+        """Files the earlier steps changed (for a fresh session: it learns what exists without exploring)."""
+        base = task.execution.base_commit if task.execution else None
+        if not base:
+            return []
+        try:
+            changed, _, _ = await worktree.diff_stats(folder, base)
+        except Exception:  # noqa: BLE001 - only a hint
+            return []
+        return list(changed)
+
+    async def _step_facts(self, task: BrainTask, step: PlanStep) -> str | None:
+        """What the code graph knows about the step's files (never breaks a step)."""
+        if not step.files:
+            return None
+        query = " ".join([step.title, step.brief, *step.files])
+        try:
+            facts = await asyncio.to_thread(self.brain.graph.planner_facts, Path(task.execution.worktree_path), query,
+                                            5, FACTS_CHARS)
+        except Exception:  # noqa: BLE001 - a repo the graph can't read just runs without facts
+            return None
+        return facts or None
 
     @staticmethod
     def _wave_of(task: BrainTask, sid: str) -> list[str]:

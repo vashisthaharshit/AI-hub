@@ -20,6 +20,10 @@ step, Balanced mode"). In order:
    - agents with more usage left are preferred
    - steps that run at the same time are spread across agents
    - the review goes to a different agent from the one(s) that wrote the code
+   - a step that directly follows one step keeps that step's agent and model when
+     the model is at most one size above what the step needs (_warm_choice): the
+     executor then continues the same session, which skips a cold start (repo read
+     again, system prompt paid in full). Not in Best mode, not for reviews.
 4. The user's own choice for a step always wins, while that agent and model
    can still be used.
 
@@ -176,6 +180,35 @@ def _valid(assignment: StepAssignment, agents: dict[str, AgentStatus]) -> bool:
     return assignment.model is None or assignment.model in {m.id for m in usable_models(agent)} or not agent.models
 
 
+def _warm_choice(step: PlanStep, by_id: dict[str, PlanStep], usable: dict[str, AgentStatus], tier: int, mode: str,
+                 effort: str | None) -> tuple[AgentStatus, ModelOption | None, str | None, str] | None:
+    """Keep the previous step's agent and model when that saves a cold start (None = route normally).
+
+    A step that follows exactly one step, by an agent that isn't near its limit, continues that
+    agent's session (executor._reuse_session) if it gets the same agent and model. That is worth a
+    model that is at most one size bigger than the step needs: a new session would pay in full for
+    everything the old one has cached. Never for a review (fresh eyes), in Best mode, or when the
+    step needs more effort than the previous one used."""
+    if mode == "best" or step.type == "review" or len(step.depends_on) != 1:
+        return None
+    before = by_id.get(step.depends_on[0])
+    prev = before.assignment if before and before.type != "review" else None
+    agent = usable.get(prev.agent_id) if prev else None
+    if not prev or not agent or not _valid(prev, usable) or usage_used(agent)[0] >= NEAR_LIMIT:
+        return None
+    model = next((m for m in usable_models(agent) if m.id == prev.model), None)
+    if prev.model and not model:
+        return None
+    have = TIERS.index(tier_of(model)) if model else 1
+    if not tier <= have <= tier + 1:
+        return None
+    if effort and prev.effort and EFFORT_ORDER.index(effort) > EFFORT_ORDER.index(prev.effort):
+        return None
+    why = "same model as the previous step, so its session continues" if have == tier else \
+          "one size up from the usual pick, but it continues the previous step's session (no new start-up cost)"
+    return agent, model, prev.effort, why
+
+
 def route(plan: BrainPlan, agents: list[AgentStatus], mode: str, stats: learning.Stats | None = None,
           costs: learning.Costs | None = None) -> list[str]:
     """Give every step an assignment (in place). Returns notes for the user."""
@@ -188,6 +221,7 @@ def route(plan: BrainPlan, agents: list[AgentStatus], mode: str, stats: learning
         return ["No agent is ready: install and sign in to Claude Code, Codex or Antigravity, then pick again."]
 
     wave_of = {sid: i for i, wave in enumerate(plan.waves) for sid in wave}
+    by_id = {s.id: s for s in plan.steps}
     per_wave: dict[int, dict[str, int]] = {}
     writers: dict[str, str] = {}   # step id -> agent that does it
 
@@ -226,8 +260,14 @@ def route(plan: BrainPlan, agents: list[AgentStatus], mode: str, stats: learning
         _, agent, model, gap, used, window = options[0]
 
         effort = pick_effort(model, step, mode)
+        warm = _warm_choice(step, by_id, usable, tier, mode, effort)
+        if warm:   # the previous step's agent and model: its session continues, so no new start-up cost
+            agent, model, effort, warm_reason = warm
+            gap, used, window = 0, usage_used(agent)[0], None
         size = TIERS[tier]
         why = [f"{step.difficulty} {step.type} step, {MODE_LABEL.get(mode, mode)} mode"]
+        if warm:
+            why.append(warm_reason)
         if learned:
             why.append(learned)
         if gap:

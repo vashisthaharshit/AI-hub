@@ -180,3 +180,108 @@ def test_gemini_sizes_from_antigravity_names():
     assert size("gemini-4-argon", "Gemini 4 Argon") == 2
     assert size("gemini-4-carbon", "Gemini 4 Carbon") == 3
     assert size("claude-opus-4-6-thinking", "Claude Opus 4.6 (Thinking)") == 2
+
+
+# ---------- one session instead of two: keeping the previous step's model, and merging steps ----------
+
+def routed(*steps, mode="balanced", agents=None):
+    p = planner.build_plan(list(steps), proportional=mode != "best")
+    router.route(p, agents or [claude()], mode)
+    return p
+
+
+def test_an_easy_follow_up_step_keeps_the_previous_model_so_its_session_continues():
+    p = routed(step("s1", "medium", files=["a.py"]), step("s2", "easy", files=["b.py"], deps=["s1"]))
+    assert models(p)["s1"] == "sonnet" and models(p)["s2"] == "sonnet"     # not Haiku: Haiku would be a cold start
+    assert "session continues" in p.steps[1].assignment.reason or "no new start-up cost" in p.steps[1].assignment.reason
+
+
+def test_the_model_is_kept_only_one_size_up_never_two():
+    p = routed(step("s1", "hard", files=["a.py"]), step("s2", "easy", files=["b.py"], deps=["s1"]))
+    assert models(p)["s1"] == "opus" and models(p)["s2"] == "haiku"        # Opus for an easy step would be wasteful
+
+
+def test_a_harder_follow_up_step_is_never_given_a_smaller_model():
+    p = routed(step("s1", "easy", files=["a.py"]), step("s2", "medium", files=["b.py"], deps=["s1"]))
+    assert models(p) == {"s1": "haiku", "s2": "sonnet", "review": models(p)["review"]}
+
+
+def test_best_mode_and_reviews_never_reuse_the_previous_model():
+    p = routed(step("s1", "medium", files=["a.py"]), step("s2", "easy", files=["b.py"], deps=["s1"]), mode="best")
+    assert models(p)["s2"] != "x" and "continues" not in p.steps[1].assignment.reason
+    review = next(s for s in p.steps if s.type == "review")
+    assert "start-up cost" not in review.assignment.reason
+
+
+def test_an_agent_near_its_limit_is_not_kept_for_the_sake_of_a_session():
+    p = routed(step("s1", "medium", files=["a.py"]), step("s2", "easy", files=["b.py"], deps=["s1"]),
+               agents=[claude(used=95), codex()])
+    assert p.steps[1].assignment.agent_id == "codex"
+
+
+def test_small_steps_that_could_run_in_parallel_run_one_after_the_other():
+    p = planner.build_plan([step("s1", "easy", files=["a.py"]), step("s2", "easy", files=["b.py"])], proportional=True)
+    assert p.waves[:2] == [["s1"], ["s2"]]
+    assert any("both are small" in note for note in p.notes)
+
+
+def test_big_steps_still_run_in_parallel():
+    p = planner.build_plan([step("s1", "hard", files=["a.py"]), step("s2", "easy", files=["b.py"])], proportional=True)
+    assert p.waves[0] == ["s1", "s2"]
+    many = [f"f{i}.py" for i in range(5)]
+    p = planner.build_plan([step("s1", "easy", files=many), step("s2", "easy", files=["b.py"])], proportional=True)
+    assert p.waves[0] == ["s1", "s2"]
+    p = planner.build_plan([step("s1", "easy", files=["a.py"]), step("s2", "easy", files=["b.py"])])   # Best mode
+    assert p.waves[0] == ["s1", "s2"]
+
+
+def test_merging_steps_with_the_same_model_into_one_session():
+    p = routed(step("s1", "medium", files=["a.py"]), step("s2", "medium", files=["b.py"], deps=["s1"]),
+               step("s3", "easy", files=["c.py"], deps=["s2"]))
+    notes = planner.merge_same_agent(p)
+    work = [s for s in p.steps if s.type != "review"]
+    assert len(work) == 1 and len(notes) == 2 and p.single
+    merged = work[0]
+    assert merged.title == "s1 + s2 + s3" and merged.files == ["a.py", "b.py", "c.py"]
+    assert merged.brief.count("Then, in the same session") == 2 and merged.difficulty == "medium"
+    review = next(s for s in p.steps if s.type == "review")
+    assert review.depends_on == ["s1"] and review.files == ["a.py", "b.py", "c.py"]
+    assert p.waves == [["s1"], ["review"]]
+
+
+def test_steps_are_not_merged_when_it_would_hurt():
+    # different models
+    p = routed(step("s1", "hard", files=["a.py"]), step("s2", "easy", files=["b.py"], deps=["s1"]))
+    assert planner.merge_same_agent(p) == []
+    # a hard step keeps its own session, even for the same model
+    p = routed(step("s1", "hard", files=["a.py"]), step("s2", "hard", files=["b.py"], deps=["s1"]))
+    assert planner.merge_same_agent(p) == []
+    # two check commands: each must keep its own step
+    a, b = step("s1", "medium", files=["a.py"]), step("s2", "medium", files=["b.py"], deps=["s1"])
+    a.check, b.check = "pytest a", "pytest b"
+    assert planner.merge_same_agent(routed(a, b)) == []
+    # too many files together
+    p = routed(step("s1", "medium", files=["a1", "a2", "a3", "a4"]), step("s2", "medium", files=["b1", "b2", "b3"], deps=["s1"]))
+    assert planner.merge_same_agent(p) == []
+    # two steps wait for the first one: it is not a plain chain (parallel steps keep their own sessions)
+    p = planner.build_plan([step("s1", "medium", files=["a.py"]), step("s2", "medium", files=["b.py"], deps=["s1"]),
+                            step("s3", "medium", files=["c.py"], deps=["s1"])])
+    router.route(p, [claude()], "balanced")
+    assert p.waves[1] == ["s2", "s3"] and planner.merge_same_agent(p) == []
+    assert len([s for s in p.steps if s.type != "review"]) == 3
+
+
+def test_a_step_the_user_picked_an_agent_for_is_never_merged():
+    a, b = step("s1", "medium", files=["a.py"]), step("s2", "medium", files=["b.py"], deps=["s1"])
+    p = planner.build_plan([a, b], proportional=True)
+    router.route(p, [claude()], "balanced")
+    p.steps[1].assignment = p.steps[1].assignment.model_copy(update={"manual": True})
+    assert planner.merge_same_agent(p) == []
+
+
+def test_one_check_command_survives_a_merge():
+    a, b = step("s1", "medium", files=["a.py"]), step("s2", "medium", files=["b.py"], deps=["s1"])
+    b.check = "pytest b.py -q"
+    p = routed(a, b)
+    planner.merge_same_agent(p)
+    assert p.steps[0].check == "pytest b.py -q"

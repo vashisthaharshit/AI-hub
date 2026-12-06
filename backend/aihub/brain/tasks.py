@@ -73,6 +73,9 @@ class Brain:
             task.direct = step.assignment
         elif task.plan:
             task.plan.routing_notes = router.route(task.plan, agents, task.mode, stats, costs)
+            if task.mode != "best" and (task.execution is None or task.execution.state == "discarded"):
+                # steps one after another with the same agent and model are one session, not two
+                task.plan.routing_notes += planner.merge_same_agent(task.plan)
 
     async def _writer(self, job: str):
         settings = await pick_writer(self.summarizer, self.registry, self.db.hidden_models())

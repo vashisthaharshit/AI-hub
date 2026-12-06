@@ -19,6 +19,10 @@ trusting a small model):
       path is corrected to it; else it counts as a new file (no extra AI call)
     - two steps that could run at the same time but share a file: the later
       one now waits for the earlier one (parallel steps never edit the same file)
+    - two SMALL steps that could run at the same time (Cheapest/Balanced): the
+      later one waits too. Parallel work gives speed, not savings: each parallel
+      step starts a cold session and needs a merge. Small steps run one after
+      the other, and merge_same_agent() can then put them in one session.
     - a final review step, by a fresh pair of eyes, depends on every other step
     - unknown "depends on" ids are dropped; type/difficulty get sane defaults
 
@@ -33,6 +37,8 @@ from aihub.models import BrainPlan, PlanStep
 
 MAX_WORK_STEPS = 5
 MAX_QUESTIONS = 2
+SMALL_STEP_FILES = 4    # a step with more files than this (or a hard one) is worth its own session
+MERGE_MAX_FILES = 6     # merged steps together may touch at most this many files
 STEP_TYPES = ("explore", "build", "test", "review", "fix")
 DIFFICULTIES = ("easy", "medium", "hard")
 
@@ -215,6 +221,88 @@ def _overlap(a: list[str], b: list[str]) -> str | None:
 LEVELS = {"easy": 0, "medium": 1, "hard": 2}
 
 
+def _is_small(step: PlanStep) -> bool:
+    return step.difficulty != "hard" and len(step.files) <= SMALL_STEP_FILES
+
+
+def _serialize_small_parallel(work: list[PlanStep], notes: list[str]) -> None:
+    """Small steps that could run at the same time run one after the other instead (see the docstring)."""
+    for _ in range(len(work) * len(work)):
+        needs = _needs(work)
+        pair = next(((a, b) for i, a in enumerate(work) for b in work[i + 1:]
+                     if a.id not in needs[b.id] and b.id not in needs[a.id] and _is_small(a) and _is_small(b)), None)
+        if not pair:
+            return
+        a, b = pair
+        b.depends_on.append(a.id)
+        notes.append(f"'{b.title}' now waits for '{a.title}': both are small, so one after the other costs less "
+                     "than starting two separate sessions.")
+
+
+def _same_assignment(a: PlanStep, b: PlanStep) -> bool:
+    x, y = a.assignment, b.assignment
+    return bool(x and y and not x.manual and not y.manual
+                and (x.agent_id, x.model, x.effort) == (y.agent_id, y.model, y.effort))
+
+
+def merge_same_agent(plan: BrainPlan) -> list[str]:
+    """Merge steps that run one right after the other and got the same agent, model and effort (in place).
+
+    Every extra session pays a cold start: the agent reads the repo again and the system prompt is
+    paid in full. A chain of small steps for one model is the same work in ONE session, so the
+    steps are joined into one step with a combined brief. Never merged: a review (it needs fresh
+    eyes), a hard step, a step the user picked an agent for, two steps that both have a check
+    command, or steps that together touch more than MERGE_MAX_FILES files.
+    Returns notes for the user."""
+    notes: list[str] = []
+    for _ in range(len(plan.steps)):
+        by_id = {s.id: s for s in plan.steps}
+        dependents: dict[str, list[str]] = {s.id: [] for s in plan.steps}
+        for s in plan.steps:
+            if s.type == "review":   # the review waits for everything; that never blocks a merge
+                continue
+            for d in s.depends_on:
+                dependents.get(d, []).append(s.id)
+        pair = None
+        for b in plan.steps:
+            if b.type == "review" or b.difficulty == "hard" or len(b.depends_on) != 1:
+                continue
+            a = by_id.get(b.depends_on[0])
+            if (a is None or a.type == "review" or a.difficulty == "hard" or dependents[a.id] != [b.id]
+                    or not _same_assignment(a, b) or (a.check and b.check)
+                    or len({*a.files, *b.files}) > MERGE_MAX_FILES):
+                continue
+            pair = (a, b)
+            break
+        if not pair:
+            break
+        a, b = pair
+        first = a.title
+        a.title = f"{a.title} + {b.title}"
+        a.brief = f"{a.brief}\n\nThen, in the same session: {b.brief}"
+        a.done_when = f"{a.done_when} Then: {b.done_when}"
+        a.files = [*a.files, *(f for f in b.files if f not in a.files)]
+        a.new_files = [*a.new_files, *(f for f in b.new_files if f not in a.new_files)]
+        a.check = a.check or b.check
+        a.difficulty = max(a.difficulty, b.difficulty, key=LEVELS.__getitem__)
+        if a.type != b.type:
+            a.type = "build"
+        if a.assignment:
+            a.assignment.reason += "; merged with the next step: same model, so one session instead of two"
+        for s in plan.steps:
+            if s is not b and b.id in s.depends_on:
+                s.depends_on = list(dict.fromkeys(a.id if d == b.id else d for d in s.depends_on))
+                if s.type == "review":
+                    s.files = sorted({f for w in plan.steps if w.type != "review" and w is not b for f in w.files})
+        plan.steps = [s for s in plan.steps if s is not b]
+        notes.append(f"Merged '{b.title}' into '{first}': the same model does both, "
+                     "one after the other, so they share one session (one start-up cost instead of two).")
+    if notes:
+        plan.waves = _waves(plan.steps) or plan.waves
+        plan.single = sum(s.type != "review" for s in plan.steps) == 1 and not plan.problems
+    return notes
+
+
 def difficulty_floor(step: PlanStep, signals: dict[str, dict]) -> tuple[str | None, str]:
     """The lowest difficulty the code allows for a step, and why (None = no floor)."""
     known = [signals[p] for p in step.files if p in signals and signals[p].get("exists")]
@@ -302,6 +390,9 @@ def check(steps: list[PlanStep], signals: dict[str, dict] | None = None, *,
         b.depends_on.append(a.id)
         notes.append(f"'{b.title}' now waits for '{a.title}': {f}." if f == "unknown file scope"
                      else f"'{b.title}' now waits for '{a.title}': both change {f}.")
+
+    if proportional:
+        _serialize_small_parallel(work, notes)
 
     # one review at the end, depending on every work step
     review = reviews[0] if reviews else None

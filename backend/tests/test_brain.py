@@ -194,8 +194,18 @@ def test_big_task_gets_a_plan(tmp_path, repo):
     task = asyncio.run(b.create(BrainCreate(repo_path=str(repo),
                                             request="Build login with an API endpoint, a login page and tests")))
     assert task.state == "planned" and task.mode == "balanced"
-    assert [s.id for s in task.plan.steps] == ["s1", "s2", "review"] and task.plan.made_by == "Groq · cheap"
+    # two small steps for the same model: one after the other, and merged into one session
+    assert [s.id for s in task.plan.steps] == ["s1", "review"] and task.plan.made_by == "Groq · cheap"
+    assert task.plan.steps[0].title == "API + Page" and task.plan.steps[1].depends_on == ["s1"]
+    assert any("Merged 'Page' into 'API'" in note for note in task.plan.routing_notes)
     assert all(s.assignment and s.assignment.agent_id == "claude-code" for s in task.plan.steps)  # routed
+    assert b.db.get_brain_task(task.id).plan.waves == [["s1"], ["review"]]
+
+
+def test_best_mode_keeps_steps_apart_and_parallel(tmp_path, repo):
+    b = brain(tmp_path, [PLAN])
+    task = asyncio.run(b.create(BrainCreate(repo_path=str(repo), request="x", plan=True, mode="best")))
+    assert [s.id for s in task.plan.steps] == ["s1", "s2", "review"]
     assert b.db.get_brain_task(task.id).plan.waves == [["s1", "s2"], ["review"]]
 
 
@@ -252,7 +262,7 @@ def test_one_retry_when_the_plan_has_problems(tmp_path, repo):
 
 def test_edits_are_checked_again(tmp_path, repo):
     b = brain(tmp_path, [PLAN])
-    task = asyncio.run(b.create(BrainCreate(repo_path=str(repo), request="x", plan=True)))
+    task = asyncio.run(b.create(BrainCreate(repo_path=str(repo), request="x", plan=True, mode="best")))
     steps = [s for s in task.plan.steps if s.type != "review"]
     steps[1].files = ["backend/auth.py"]     # now both edit the same file
     task = asyncio.run(b.edit(task.id, BrainTaskEdit(steps=steps, mode="best", approval="each")))
